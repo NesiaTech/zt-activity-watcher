@@ -75,6 +75,12 @@ pub const MIGRATIONS: &[&str] = &[
         address TEXT NOT NULL,
         updated_at INTEGER NOT NULL
     );",
+    // 5: builds made before the first release stored the group color keys in Spanish; translate them to the
+    // English keys (unknown keys are left unchanged). It changes nothing in a new database.
+    "UPDATE groups SET color = CASE color
+        WHEN 'azul' THEN 'blue' WHEN 'violeta' THEN 'violet' WHEN 'rosa' THEN 'pink' WHEN 'naranja' THEN 'orange'
+        WHEN 'turquesa' THEN 'teal' WHEN 'marron' THEN 'brown' WHEN 'gris' THEN 'gray' WHEN 'lima' THEN 'lime'
+        ELSE color END;",
 ];
 
 /// Error while bringing the schema up to date.
@@ -199,6 +205,31 @@ pub async fn open_memory() -> Result<Db> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn migration_5_translates_existing_color_keys() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        // State of a database created before migration 5.
+        for sql in &MIGRATIONS[..4] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch("PRAGMA user_version = 4").unwrap();
+        for (i, c) in ["azul", "marron", "lima", "odd-color"].iter().enumerate() {
+            conn.execute("INSERT INTO groups (name, color, position) VALUES (?1, ?2, ?3)", rusqlite::params![format!("g{i}"), c, i as i64])
+                .unwrap();
+        }
+        migrate(&mut conn).unwrap();
+        let colors: Vec<String> = conn
+            .prepare("SELECT color FROM groups ORDER BY position")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(colors, ["blue", "brown", "lime", "odd-color"]);
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v as usize, MIGRATIONS.len());
+    }
+
     #[tokio::test]
     async fn migrates_and_is_idempotent() {
         let db = open_memory().await.unwrap();
@@ -219,9 +250,10 @@ mod tests {
 
     #[test]
     fn published_migrations_never_change() {
-        // Migrations 1 to 4 are published: their SQL must stay byte for byte as it is. A change of the schema
+        // Migrations 1 to 5 are published: their SQL must stay byte for byte as it is. A change of the schema
         // goes in a new migration appended to the end of MIGRATIONS, never in an existing one.
-        const PUBLISHED: [u64; 4] = [0x9202_8cbf_2a1a_72a7, 0xe1d0_abb6_080a_8e26, 0x36db_b834_daba_ff44, 0xb400_1a48_e4bb_3997];
+        const PUBLISHED: [u64; 5] =
+            [0x9202_8cbf_2a1a_72a7, 0xe1d0_abb6_080a_8e26, 0x36db_b834_daba_ff44, 0xb400_1a48_e4bb_3997, 0x72a4_5ab1_bd83_c29b];
         assert!(MIGRATIONS.len() >= PUBLISHED.len(), "a published migration was removed");
         for (i, expected) in PUBLISHED.iter().enumerate() {
             assert_eq!(fnv1a64(MIGRATIONS[i].as_bytes()), *expected, "migration {} was edited", i + 1);
