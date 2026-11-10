@@ -47,7 +47,10 @@ async fn run() -> Result<()> {
     let mut pollers = Pollers::default();
     let central = CentralClient::new(&cfg.central_url, cfg.central_token.clone())?;
     let stop = pollers.stop_signal();
-    pollers.spawn(poller::SOURCE_CENTRAL, poller::run_central(db.clone(), central, cfg.network_id.clone(), cfg.central_interval, stop));
+    pollers.spawn(
+        poller::SOURCE_CENTRAL,
+        poller::run_central(db.clone(), central, cfg.network_id.clone(), cfg.central_interval, cfg.retention, stop),
+    );
 
     if cfg.local.enabled {
         tracing::info!(token_source = %cfg.local.auth.source(), "local zerotier-one polling enabled");

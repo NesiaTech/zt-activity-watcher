@@ -4,7 +4,7 @@
 //! Web routes: full pages and HTMX fragments.
 
 use crate::{
-    domain::{Freshness, NodeRow, format_duration_param, parse_duration, plausible_seen},
+    domain::{Freshness, NodeRow, format_duration_param, is_device_id, parse_duration, plausible_seen},
     i18n::{Lang, Tr},
     repo,
     state::AppState,
@@ -29,6 +29,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/nodes", get(nodes_table))
+        .route("/nodes/{id}", get(node_detail))
         .route("/static/htmx.min.js", get(htmx))
         .route("/static/app.css", get(app_css))
         .route("/static/app.js", get(app_js))
@@ -254,6 +255,8 @@ pub struct NodeView {
     pub fresh_label: &'static str,
     pub fresh_symbol: &'static str,
     pub local_text: String,
+    /// Accessible name of the link to the detail: the visible ID first, then the node name.
+    pub aria_link: String,
 }
 
 pub struct TableView {
@@ -331,6 +334,7 @@ pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64, local: Loc
         fresh_label: tr.freshness(fresh),
         fresh_symbol: symbol(fresh),
         local_text: local.seen_text(tr, n.local_seen, now),
+        aria_link: tr.aria_node_link(&n.device_id, n.display_name()),
     }
 }
 
@@ -422,6 +426,101 @@ async fn nodes_table(
 ) -> Result<Html<String>, AppError> {
     let (tr, nav) = (Tr(lang), q.nav(state.settings.default_max));
     render(&NodesTableTemplate { tr, t: table_view(&state, tr, nav).await? })
+}
+
+pub struct AvailabilityView {
+    pub window: &'static str,
+    pub count: String,
+    pub pct: String,
+}
+
+pub struct ObservationView {
+    pub when: String,
+    pub source: &'static str,
+    pub seen: String,
+    pub ip: String,
+    pub status: &'static str,
+    pub within: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "node_detail.html")]
+struct NodeDetailTemplate {
+    tr: Tr,
+    page: &'static str,
+    max_param: String,
+    nav: Nav,
+    node: NodeView,
+    poll: PollStatus,
+    present: bool,
+    os: String,
+    last_ip: String,
+    avail: Vec<AvailabilityView>,
+    observations: Vec<ObservationView>,
+}
+
+async fn node_detail(
+    State(state): State<AppState>,
+    Extension(lang): Extension<Lang>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Query(q): Query<MaxQuery>,
+) -> Result<Response, AppError> {
+    let tr = Tr(lang);
+    let not_found = || (StatusCode::NOT_FOUND, tr.err_node_not_found()).into_response();
+    if !is_device_id(&id) {
+        return Ok(not_found());
+    }
+    let Some((row, present)) = repo::get_node(&state.db, &id).await? else {
+        return Ok(not_found());
+    };
+    let nav = q.nav(state.settings.default_max);
+    let (max_secs, now) = (nav.max.as_secs() as i64, repo::now());
+    let poll = poll_status(&state, tr, now).await?;
+
+    let mut avail = Vec::new();
+    for (window, secs) in [(tr.window_24h(), 86_400), (tr.window_7d(), 7 * 86_400)] {
+        let (within, total) = repo::availability(&state.db, &row.device_id, now, secs, max_secs).await?;
+        avail.push(AvailabilityView { window, count: tr.n_of_m(within, total), pct: tr.pct(within, total) });
+    }
+    let observations = repo::recent_observations(&state.db, &row.device_id, 50)
+        .await?
+        .into_iter()
+        .map(|o| {
+            let within = match (o.source.as_str(), o.last_seen_time) {
+                ("central", Some(t)) => {
+                    if o.observed_at - t <= max_secs {
+                        tr.yes()
+                    } else {
+                        tr.no()
+                    }
+                }
+                _ => "—",
+            };
+            ObservationView {
+                when: fmt_utc(o.observed_at),
+                source: if o.source == "central" { tr.source_central() } else { tr.source_local() },
+                seen: o.last_seen_time.map(fmt_utc).unwrap_or_else(|| tr.no_data().into()),
+                ip: o.last_seen_ip.unwrap_or_else(|| "—".into()),
+                status: tr.status(o.status.as_deref()),
+                within,
+            }
+        })
+        .collect();
+
+    render(&NodeDetailTemplate {
+        tr,
+        page: "detail",
+        max_param: nav.max_param(),
+        nav,
+        node: node_view(tr, &row, now, max_secs, poll.local),
+        poll,
+        present,
+        os: [row.os.as_deref(), row.arch.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" / "),
+        last_ip: row.last_seen_ip.clone().unwrap_or_else(|| "—".into()),
+        avail,
+        observations,
+    })
+    .map(IntoResponse::into_response)
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
 {% for n in t.nodes %}
 <tr>
 <th scope="row">{% if n.has_name %}{{ n.name }}{% else %}<span class="note">{{ tr.no_name() }}</span>{% endif %}</th>
-<td><code>{{ n.id }}</code></td>
+<td><a id="node-{{ n.id }}" href="/nodes/{{ n.id }}?{{ t.nav.qs() }}" aria-label="{{ n.aria_link }}"><code>{{ n.id }}</code></a></td>
 <td class="ips">{% for ip in n.ips %}<span>{{ ip }}</span>{% else %}—{% endfor %}</td>
 <td><span class="pill {{ n.status_css }}">{{ n.status }}</span></td>
 <td>{{ n.agent }}</td>

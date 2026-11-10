@@ -47,6 +47,7 @@ pub struct Config {
     pub central_interval: Duration,
     pub local_interval: Duration,
     pub default_max: Duration,
+    pub retention: Duration,
     pub local: LocalConfig,
     pub bind: SocketAddr,
     pub db_path: PathBuf,
@@ -55,6 +56,9 @@ pub struct Config {
     /// Accepted values of the `Host` header; see [`allowed_hosts`].
     pub allowed_hosts: Vec<String>,
 }
+
+/// Largest accepted `ZTAW_RETENTION_DAYS` (about ten years).
+pub const MAX_RETENTION_DAYS: u64 = 3650;
 
 /// Default base URL of the ZeroTier Central API.
 pub const DEFAULT_CENTRAL_URL: &str = "https://central.zerotier.com";
@@ -139,6 +143,14 @@ impl Config {
             }
         }
 
+        let retention_days: u64 = match get("ZTAW_RETENTION_DAYS") {
+            Some(v) => v.trim().parse().context("invalid value in ZTAW_RETENTION_DAYS")?,
+            None => 90,
+        };
+        if !(1..=MAX_RETENTION_DAYS).contains(&retention_days) {
+            bail!("ZTAW_RETENTION_DAYS must be between 1 and {MAX_RETENTION_DAYS}");
+        }
+
         let auth = if let Some(t) = get("ZTAW_LOCAL_AUTHTOKEN") {
             LocalAuth::Env(Secret::new(t.trim().to_string()))
         } else if let Some(p) = get("ZTAW_LOCAL_AUTHTOKEN_FILE") {
@@ -189,6 +201,7 @@ impl Config {
             central_interval: dur("ZTAW_POLL_CENTRAL_INTERVAL", "60s")?,
             local_interval: dur("ZTAW_POLL_LOCAL_INTERVAL", "30s")?,
             default_max: dur("ZTAW_SEEN_THRESHOLD", "2h")?,
+            retention: Duration::from_secs(retention_days.checked_mul(86_400).context("ZTAW_RETENTION_DAYS is too large")?),
             local: LocalConfig { enabled, url: local_url, auth },
             bind,
             db_path: data_dir.join(DB_FILE),
@@ -219,6 +232,7 @@ mod tests {
     fn default_values() {
         let c = Config::from_lookup(lookup(&[]), PathBuf::from("/tmp/d")).unwrap();
         assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
+        assert_eq!(c.retention, Duration::from_secs(90 * 86_400));
         assert_eq!(c.default_max, Duration::from_secs(7200));
         assert!(c.local.enabled);
         assert_eq!(c.db_path, PathBuf::from("/tmp/d/zt-activity-watcher.sqlite"));
@@ -299,6 +313,15 @@ mod tests {
     }
 
     #[test]
+    fn retention_is_bounded() {
+        let c = |days: &str| Config::from_lookup(lookup(&[("ZTAW_RETENTION_DAYS", days)]), PathBuf::new());
+        assert_eq!(c("3650").unwrap().retention, Duration::from_secs(3650 * 86_400));
+        for bad in ["0", "3651", "18446744073709551615", "-1", "1e3"] {
+            assert!(c(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn central_url_must_be_https_without_a_path() {
         let c = |url: &str| Config::from_lookup(lookup(&[("ZTAW_CENTRAL_URL", url)]), PathBuf::new());
         assert_eq!(Config::from_lookup(lookup(&[]), PathBuf::new()).unwrap().central_url, "https://central.zerotier.com");
@@ -327,6 +350,7 @@ mod tests {
     #[test]
     fn validates_inputs() {
         assert!(Config::from_lookup(lookup(&[("ZTAW_BIND", "not-an-address")]), PathBuf::new()).is_err());
+        assert!(Config::from_lookup(lookup(&[("ZTAW_RETENTION_DAYS", "0")]), PathBuf::new()).is_err());
         assert!(Config::from_lookup(lookup(&[("ZTAW_SEEN_THRESHOLD", "xx")]), PathBuf::new()).is_err());
         assert!(Config::from_lookup(lookup(&[("ZTAW_NETWORK_ID", "a/b")]), PathBuf::new()).is_err());
     }

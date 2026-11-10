@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ node.name }}{% endblock %}
+{% block content %}
+<p><a href="/?{{ nav.qs() }}">{{ tr.back_to_table() }}</a></p>
+<h1>{{ node.name }}</h1>
+{% if node.has_name %}<p class="mono">{{ node.id }}</p>{% else %}<p class="note">{{ tr.no_name() }}</p>{% endif %}
+<p class="{{ poll.css() }}">{{ poll.text }}</p>
+{% if !present %}<p class="error">{{ tr.node_absent() }}</p>{% endif %}
+<dl class="panel">
+<dt>{{ tr.dt_status() }}</dt><dd><span class="pill {{ node.status_css }}">{{ node.status }}</span></dd>
+<dt>{{ tr.dt_ips() }}</dt><dd>{% for ip in node.ips %}<span class="mono">{{ ip }}</span> {% else %}—{% endfor %}</dd>
+<dt>{{ tr.dt_agent() }}</dt><dd>{{ node.agent }}</dd>
+<dt>{{ tr.dt_system() }}</dt><dd>{% if os.is_empty() %}—{% else %}{{ os }}{% endif %}</dd>
+<dt>{{ tr.dt_last_ip() }}</dt><dd class="mono">{{ last_ip }}</dd>
+<dt>{{ tr.dt_seen_controller() }}</dt><dd class="seen {{ node.fresh_css }}"><span class="sym" aria-hidden="true">{{ node.fresh_symbol }}</span><span class="sr">{{ node.fresh_label }}: </span>{{ node.seen_text }}{% if !node.seen_title.is_empty() %} ({{ node.seen_title }}){% endif %} · {{ tr.threshold_word() }} {{ max_param }}</dd>
+<dt>{{ tr.dt_seen_local() }}</dt><dd>{{ node.local_text }}</dd>
+</dl>
+
+<h2>{{ tr.availability_h() }}</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ tr.availability_region() }}">
+<table>
+<caption class="sr">{{ tr.availability_h() }}</caption>
+<thead><tr><th scope="col">{{ tr.col_window() }}</th><th scope="col">{{ tr.col_within_threshold() }} ({{ max_param }})</th><th scope="col">{{ tr.col_queries() }}</th></tr></thead>
+<tbody>
+{% for a in avail %}
+<tr><th scope="row">{{ a.window }}</th><td>{{ a.pct }}</td><td>{{ a.count }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<p class="note">{{ tr.availability_note_pre() }} <code>lastSeenTime</code>{{ tr.availability_note_post() }}</p>
+
+<h2>{{ tr.recent_obs_h() }}</h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ tr.observations_region() }}">
+<table>
+<caption class="sr">{{ tr.recent_obs_h() }}</caption>
+<thead><tr><th scope="col">{{ tr.col_query() }}</th><th scope="col">{{ tr.col_source() }}</th><th scope="col">{{ tr.col_seen_lst() }}</th><th scope="col">{{ tr.col_last_ip() }}</th><th scope="col">{{ tr.col_status() }}</th><th scope="col">{{ tr.col_within_threshold() }}</th></tr></thead>
+<tbody>
+{% for o in observations %}
+<tr><th scope="row">{{ o.when }}</th><td>{{ o.source }}</td><td>{{ o.seen }}</td><td class="mono">{{ o.ip }}</td><td>{{ o.status }}</td><td>{{ o.within }}</td></tr>
+{% else %}
+<tr><td colspan="6">{{ tr.no_obs() }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endblock %}

@@ -103,6 +103,8 @@ strings! {
     na: "n/d", "n/a";
     no_data: "sin dato", "no data";
     no_name: "sin nombre", "unnamed";
+    yes: "sí", "yes";
+    no: "no", "no";
     // Table
     h1_nodes: "Nodos de la red", "Network nodes";
     threshold_label: "Umbral de antigüedad", "“Last seen” threshold";
@@ -137,10 +139,41 @@ strings! {
     st_local_none: "no disponible (n/d)", "unavailable (n/a)";
     st_local_disabled: "desactivado en esta ejecución (ZTAW_LOCAL_ENABLED=false)", "disabled in this run (ZTAW_LOCAL_ENABLED=false)";
     local_disabled: "desactivado", "disabled";
+    // Node detail
+    back_to_table: "← Volver a la tabla", "← Back to the table";
+    node_absent: "Este nodo ya no aparece en la última consulta a Central.", "This node no longer appears in the latest query to Central.";
+    dt_status: "Autorización", "Authorization";
+    dt_ips: "IPs asignadas", "Assigned IPs";
+    dt_agent: "Versión del agente", "Agent version";
+    dt_system: "Sistema", "System";
+    dt_last_ip: "Última IP vista", "Last IP seen";
+    dt_seen_controller: "Visto por última vez (controlador)", "Last seen (controller)";
+    dt_seen_local: "Visto por este nodo", "Seen by this node";
+    threshold_word: "umbral", "threshold";
+    availability_h: "Disponibilidad según las consultas", "Availability according to the queries";
+    col_window: "Ventana", "Window";
+    col_within_threshold: "Dentro del umbral", "Within the threshold";
+    col_queries: "Consultas", "Queries";
+    window_24h: "Últimas 24 h", "Last 24 h";
+    window_7d: "Últimos 7 d", "Last 7 d";
+    availability_note_pre: "Es el porcentaje de consultas a Central en las que", "It is the percentage of queries to Central in which";
+    availability_note_post: " estaba dentro del umbral, no de tiempo conectado. Solo cuenta las consultas que esta app ha hecho.",
+        " was within the threshold, not of connected time. It only counts the queries this app has made.";
+    recent_obs_h: "Últimas observaciones", "Latest observations";
+    col_query: "Consulta", "Query";
+    col_source: "Fuente", "Source";
+    col_seen_lst: "Visto (lastSeenTime)", "Seen (lastSeenTime)";
+    col_last_ip: "Última IP", "Last IP";
+    no_obs: "Todavía no hay observaciones.", "There are no observations yet.";
+    source_central: "Central", "Central";
+    source_local: "zerotier-one local", "Local zerotier-one";
     flash_error: "No se pudo completar la operación.", "The operation could not be completed.";
     flash_offline: "No se pudo contactar con el servidor.", "Could not reach the server.";
     nodes_region: "Tabla de nodos (se desplaza en horizontal si no cabe)", "Table of nodes (scrolls sideways if it does not fit)";
+    availability_region: "Disponibilidad (se desplaza en horizontal si no cabe)", "Availability (scrolls sideways if it does not fit)";
+    observations_region: "Últimas observaciones (se desplaza en horizontal si no cabe)", "Latest observations (scrolls sideways if it does not fit)";
     // Errors and loose responses
+    err_node_not_found: "nodo no encontrado", "node not found";
     err_host: "host no permitido", "host not allowed";
     err_cross_site: "petición desde otro sitio no permitida", "cross-site request not allowed";
 }
@@ -214,6 +247,25 @@ impl Tr {
         match seen {
             Some(t) => self.ago(now - t),
             None => self.no_data().to_string(),
+        }
+    }
+
+    pub fn n_of_m(self, a: i64, b: i64) -> String {
+        match self.0 {
+            Lang::Es => format!("{a} de {b}"),
+            Lang::En => format!("{a} of {b}"),
+        }
+    }
+
+    /// Percentage with the decimal separator of the language (and, in Spanish, a non-breaking space before `%`).
+    pub fn pct(self, within: i64, total: i64) -> String {
+        if total == 0 {
+            return self.no_data().to_string();
+        }
+        let v = format!("{:.1}", within as f64 * 100.0 / total as f64);
+        match self.0 {
+            Lang::Es => format!("{}\u{a0}%", v.replace('.', ",")),
+            Lang::En => format!("{v}%"),
         }
     }
 
@@ -292,6 +344,13 @@ impl Tr {
                     c.to_string()
                 }
             }
+        }
+    }
+
+    pub fn aria_node_link(self, id: &str, name: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("{id}, detalle de {name}"),
+            Lang::En => format!("{id}, details of {name}"),
         }
     }
 }

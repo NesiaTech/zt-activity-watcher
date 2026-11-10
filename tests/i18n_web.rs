@@ -61,8 +61,9 @@ async fn get(app: &Router, uri: &str, headers: &[(&str, &str)]) -> Resp {
     request(app, b.body(Body::empty()).unwrap()).await
 }
 
-const ES: &[&str] = &["Tabla", "Umbral", "Aplicar", "Atajos", "Visto", "visto", "sin dato", "Nodos de la red", "Estado", "hace "];
-const EN: &[&str] = &["Apply", "Shortcuts", "No data", "Last seen", "Threshold", "Network nodes", " ago"];
+const ES: &[&str] =
+    &["Tabla", "Umbral", "Aplicar", "Atajos", "Visto", "visto", "sin dato", "Nodos de la red", "Estado", "Disponibilidad", "hace "];
+const EN: &[&str] = &["Apply", "Shortcuts", "No data", "Last seen", "Threshold", "Network nodes", "Availability", " ago"];
 
 fn assert_without(html: &str, tokens: &[&str], what: &str) {
     for t in tokens {
@@ -134,13 +135,15 @@ async fn english_page_has_no_spanish_leftovers_and_vice_versa() {
     repo::replace_local_seen(&db, vec![("b2c3d4e5f6".into(), Some(repo::now() - 20))], repo::now()).await.unwrap();
     repo::record_poll(&db, "local", repo::now(), Ok(())).await.unwrap();
 
-    for uri in ["/", "/nodes"] {
+    for uri in ["/", "/nodes", "/nodes/a1b2c3d4e5", "/nodes/b2c3d4e5f6"] {
         let en = get(&app, uri, &[("accept-language", "en")]).await;
         assert_eq!(en.status, 200, "{uri}");
         assert_without(&en.body, ES, &format!("{uri} in English"));
         let es = get(&app, uri, &[("accept-language", "es")]).await;
         assert_without(&es.body, EN, &format!("{uri} in Spanish"));
     }
+    let en = get(&app, "/nodes/b2c3d4e5f6", &[("accept-language", "en")]).await.body;
+    assert!(en.contains("Seen by this node"));
 }
 
 #[tokio::test]
@@ -156,6 +159,15 @@ async fn poll_errors_are_translated_when_shown() {
     // An old stored text that is not a known code is shown as is.
     repo::record_poll(&db, "central", repo::now(), Err("HTTP error: something odd".into())).await.unwrap();
     assert!(get(&app, "/nodes", &[("accept-language", "en")]).await.body.contains("HTTP error: something odd"));
+}
+
+#[tokio::test]
+async fn percentage_uses_the_language_format() {
+    let (app, _) = setup(Lang::Es).await;
+    let es = get(&app, "/nodes/a1b2c3d4e5", &[("accept-language", "es")]).await.body;
+    assert!(es.contains("100,0\u{a0}%"), "a non-breaking space before %: {es}");
+    let en = get(&app, "/nodes/a1b2c3d4e5", &[("accept-language", "en")]).await.body;
+    assert!(en.contains("100.0%") && en.contains("1 of 1"));
 }
 
 #[tokio::test]

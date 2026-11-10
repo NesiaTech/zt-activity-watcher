@@ -28,7 +28,7 @@ main { max-width: 72rem; margin: 0 auto; padding: 1rem; }
 a { color: var(--accent); }
 h1 { font-size: 1.4rem; margin: .2rem 0 1rem; }
 /* Names without spaces (node names reach 256 characters) break anywhere instead of widening the page. */
-h1, tbody th { overflow-wrap: anywhere; }
+h1, tbody th, dd { overflow-wrap: anywhere; }
 /* In the nodes table the name column keeps a readable width. */
 #nodes-wrap tbody th { min-width: 8rem; }
 .note, .status { color: var(--muted); font-size: .9rem; }
@@ -45,13 +45,14 @@ th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid var(--
 thead th { font-size: .85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
 tbody th { font-weight: 600; }
 td.ips span { display: block; font-family: ui-monospace, monospace; font-size: .85rem; }
-code { font-family: ui-monospace, monospace; font-size: .85rem; }
+code, .mono { font-family: ui-monospace, monospace; font-size: .85rem; }
 .pill { display: inline-block; padding: 0 .5rem; border-radius: 999px; border: 1px solid currentColor; font-size: .8rem; white-space: nowrap; }
 .pill.ok { color: var(--within); } .pill.warn { color: var(--stale); } .pill.bad { color: var(--old); } .pill.none { color: var(--unknown); }
 .seen.within { color: var(--within); } .seen.stale { color: var(--stale); } .seen.old { color: var(--old); } .seen.unknown { color: var(--unknown); }
 .seen .sym { display: inline-block; width: 1.2em; }
 /* Visually hidden text, still read by screen readers. */
 .sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .8rem 1rem; margin: 1rem 0; }
 .error { color: var(--old); font-weight: 600; }
 /* Live region for results and errors of HTMX requests (filled by /static/app.js). */
 .flash { position: fixed; left: 1rem; bottom: 1rem; max-width: calc(100% - 2rem); z-index: 10; margin: 0; }

@@ -37,6 +37,18 @@ pub const MIGRATIONS: &[&str] = &[
         last_ok_at INTEGER,
         last_error TEXT
     );",
+    // 2: observation history (one row per node and query).
+    "CREATE TABLE observations (
+        id INTEGER PRIMARY KEY,
+        device_id TEXT NOT NULL,
+        observed_at INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        last_seen_time INTEGER,
+        last_seen_ip TEXT,
+        status TEXT
+    );
+    CREATE INDEX observations_device_time ON observations (device_id, observed_at);
+    CREATE INDEX observations_time ON observations (observed_at);",
 ];
 
 /// Error while bringing the schema up to date.
@@ -81,7 +93,7 @@ async fn init(db: &Db) -> Result<()> {
 
 /// Opens (creating it if needed) the database at `path`. On Unix the directories it creates are private
 /// (0700) and the database with its `-wal` and `-shm` files is only readable by its owner (0600): it holds
-/// the composition of the network and public IPs. An existing directory keeps its mode.
+/// the composition of the network, public IPs and the history. An existing directory keeps its mode.
 pub async fn open(path: &Path) -> Result<Db> {
     prepare_private_files(path)?;
     let db = Db::open(path).await.with_context(|| format!("opening {}", path.display()))?;
@@ -181,9 +193,9 @@ mod tests {
 
     #[test]
     fn published_migrations_never_change() {
-        // Migration 1 is published: its SQL must stay byte for byte as it is. A change of the schema
+        // Migrations 1 and 2 are published: their SQL must stay byte for byte as it is. A change of the schema
         // goes in a new migration appended to the end of MIGRATIONS, never in an existing one.
-        const PUBLISHED: [u64; 1] = [0x9202_8cbf_2a1a_72a7];
+        const PUBLISHED: [u64; 2] = [0x9202_8cbf_2a1a_72a7, 0xe1d0_abb6_080a_8e26];
         assert!(MIGRATIONS.len() >= PUBLISHED.len(), "a published migration was removed");
         for (i, expected) in PUBLISHED.iter().enumerate() {
             assert_eq!(fnv1a64(MIGRATIONS[i].as_bytes()), *expected, "migration {} was edited", i + 1);

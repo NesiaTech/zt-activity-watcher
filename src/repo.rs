@@ -6,7 +6,7 @@
 use crate::sqlite::rusqlite::{self, params};
 use crate::{
     db::Db,
-    domain::{NodeRow, is_device_id},
+    domain::{MAX_CLOCK_SKEW_SECS, NodeRow, is_device_id},
     zt::central::Member,
 };
 use anyhow::Result;
@@ -47,6 +47,10 @@ pub async fn upsert_members(db: &Db, members: Vec<Member>, now: i64) -> Result<(
                     arch = excluded.arch, last_seen_time = excluded.last_seen_time,
                     last_seen_ip = excluded.last_seen_ip, present = 1, updated_at = excluded.updated_at",
             )?;
+            let mut obs = tx.prepare(
+                "INSERT INTO observations (device_id, observed_at, source, last_seen_time, last_seen_ip, status)
+                 VALUES (?1, ?2, 'central', ?3, ?4, ?5)",
+            )?;
             for m in members {
                 let id = m.device_id.trim().to_ascii_lowercase();
                 if !is_device_id(&id) {
@@ -58,19 +62,21 @@ pub async fn upsert_members(db: &Db, members: Vec<Member>, now: i64) -> Result<(
                     let v: Vec<String> = v.iter().take(MAX_IPS).map(|ip| clip(ip, MAX_TEXT_CHARS)).collect();
                     serde_json::to_string(&v).unwrap_or_else(|_| "[]".into())
                 };
+                let (status, last_seen_ip) = (short(&m.status), short(&m.last_seen_ip));
                 st.execute(params![
                     id,
                     clip(m.name.trim(), MAX_NAME_CHARS),
-                    short(&m.status),
+                    status,
                     ips(&m.ipv4_assignments),
                     ips(&m.ipv6_assignments),
                     short(&m.agent_version),
                     short(&m.os),
                     short(&m.arch),
                     m.last_seen_time,
-                    short(&m.last_seen_ip),
+                    last_seen_ip,
                     now
                 ])?;
+                obs.execute(params![id, now, m.last_seen_time, last_seen_ip, status])?;
             }
         }
         tx.commit()?;
@@ -81,6 +87,9 @@ pub async fn upsert_members(db: &Db, members: Vec<Member>, now: i64) -> Result<(
 }
 
 /// Replaces the local zerotier-one data with that of the last successful query.
+/// The local history only gets a row when a node's value changes compared to the previous query
+/// (so it does not grow with every query) and only for nodes known to Central. A node the local service saw
+/// before Central listed it gets its first local row as soon as Central knows it, even if its value is the same.
 pub async fn replace_local_seen(db: &Db, seen: Vec<(String, Option<i64>)>, now: i64) -> Result<()> {
     in_transaction(db, move |tx| write_local_seen(tx, seen, now)).await
 }
@@ -96,10 +105,22 @@ async fn in_transaction(db: &Db, f: impl FnOnce(&rusqlite::Transaction<'_>) -> r
 }
 
 fn write_local_seen(tx: &rusqlite::Transaction<'_>, seen: Vec<(String, Option<i64>)>, now: i64) -> rusqlite::Result<()> {
+    let previous: std::collections::HashMap<String, Option<i64>> = {
+        let mut st = tx.prepare("SELECT device_id, last_seen FROM local_seen")?;
+        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))?.collect::<rusqlite::Result<_>>()?
+    };
     tx.execute("DELETE FROM local_seen", [])?;
     let mut st = tx.prepare("INSERT OR REPLACE INTO local_seen (device_id, last_seen, updated_at) VALUES (?1, ?2, ?3)")?;
+    let mut obs = tx.prepare(
+        "INSERT INTO observations (device_id, observed_at, source, last_seen_time)
+         SELECT ?1, ?2, 'local', ?3 WHERE EXISTS (SELECT 1 FROM nodes WHERE device_id = ?1)
+            AND (?4 OR NOT EXISTS (SELECT 1 FROM observations WHERE device_id = ?1 AND source = 'local'))",
+    )?;
     for (id, ts) in seen {
-        st.execute(params![id.to_ascii_lowercase(), ts, now])?;
+        let id = id.to_ascii_lowercase();
+        st.execute(params![id, ts, now])?;
+        let changed = previous.get(&id) != Some(&ts);
+        obs.execute(params![id, now, ts, changed])?;
     }
     Ok(())
 }
@@ -215,6 +236,63 @@ pub async fn get_node(db: &Db, id: &str) -> Result<Option<(NodeRow, bool)>> {
         .await?)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observation {
+    pub observed_at: i64,
+    pub source: String,
+    pub last_seen_time: Option<i64>,
+    pub last_seen_ip: Option<String>,
+    pub status: Option<String>,
+}
+
+pub async fn recent_observations(db: &Db, id: &str, limit: i64) -> Result<Vec<Observation>> {
+    let id = id.to_ascii_lowercase();
+    Ok(db
+        .call(move |conn| {
+            let mut st = conn.prepare(
+                "SELECT observed_at, source, last_seen_time, last_seen_ip, status FROM observations
+                 WHERE device_id = ?1 ORDER BY observed_at DESC, id DESC LIMIT ?2",
+            )?;
+            st.query_map(params![id, limit], |r| {
+                Ok(Observation {
+                    observed_at: r.get(0)?,
+                    source: r.get(1)?,
+                    last_seen_time: r.get(2)?,
+                    last_seen_ip: r.get(3)?,
+                    status: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .await?)
+}
+
+/// Queries to Central within the window in which the node was within the threshold, over the total number of queries.
+/// A "last seen" time more than [`MAX_CLOCK_SKEW_SECS`] after its query comes from a wrong clock and does not count
+/// as within.
+pub async fn availability(db: &Db, id: &str, now: i64, window_secs: i64, max_secs: i64) -> Result<(i64, i64)> {
+    let id = id.to_ascii_lowercase();
+    Ok(db
+        .call(move |conn| {
+            conn.query_row(
+                "SELECT COALESCE(SUM(CASE WHEN last_seen_time IS NOT NULL
+                                           AND last_seen_time - observed_at <= ?5
+                                           AND observed_at - last_seen_time <= ?4 THEN 1 ELSE 0 END), 0),
+                        COUNT(*)
+                 FROM observations
+                 WHERE device_id = ?1 AND source = 'central' AND observed_at >= ?2 AND observed_at <= ?3",
+                params![id, now.saturating_sub(window_secs), now, max_secs, MAX_CLOCK_SKEW_SECS],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .await?)
+}
+
+/// Deletes observations older than `cutoff`. Returns how many.
+pub async fn prune_observations(db: &Db, cutoff: i64) -> Result<usize> {
+    Ok(db.call(move |conn| conn.execute("DELETE FROM observations WHERE observed_at < ?1", [cutoff])).await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +332,9 @@ mod tests {
         }
         assert_eq!(n.ipv4.len(), MAX_IPS);
         assert_eq!(n.ipv6[0].chars().count(), MAX_TEXT_CHARS);
+        let obs = recent_observations(&db, "a1b2c3d4e5", 1).await.unwrap();
+        assert_eq!(obs[0].last_seen_ip.as_deref().unwrap().chars().count(), MAX_TEXT_CHARS);
+        assert_eq!(obs[0].status.as_deref().unwrap().chars().count(), MAX_TEXT_CHARS);
     }
 
     #[tokio::test]
@@ -266,6 +347,93 @@ mod tests {
         assert_eq!(list_nodes(&db).await.unwrap().len(), 3);
         upsert_members(&db, members(), 3000).await.unwrap();
         assert_eq!(list_nodes(&db).await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn history_percentage_and_pruning() {
+        let db = open_memory().await.unwrap();
+        let mk = |seen: Option<i64>| -> Vec<Member> {
+            let t = seen.map(|s| format!("\"lastSeenTime\": {s},")).unwrap_or_default();
+            serde_json::from_str(&format!(r#"[{{ {t} "deviceId": "a1b2c3d4e5", "name": "x", "status": "authorized" }}]"#)).unwrap()
+        };
+        // Four queries every 10 minutes; the node was within the 15 min threshold in two of them.
+        let base = 1_000_000;
+        upsert_members(&db, mk(Some(base - 60)), base).await.unwrap();
+        upsert_members(&db, mk(Some(base - 60)), base + 600).await.unwrap();
+        upsert_members(&db, mk(None), base + 1200).await.unwrap();
+        upsert_members(&db, mk(Some(base - 60)), base + 1800).await.unwrap();
+        let now = base + 1800;
+        // Threshold 15 min: queries 1 (60 s) and 2 (660 s) within; 3 no data; 4 (1860 s) outside.
+        assert_eq!(availability(&db, "a1b2c3d4e5", now, 86_400, 900).await.unwrap(), (2, 4));
+        // Short window: only the last two queries.
+        assert_eq!(availability(&db, "a1b2c3d4e5", now, 700, 900).await.unwrap(), (0, 2));
+        assert_eq!(availability(&db, "ffffffffff", now, 86_400, 900).await.unwrap(), (0, 0));
+
+        let obs = recent_observations(&db, "a1b2c3d4e5", 3).await.unwrap();
+        assert_eq!(obs.len(), 3);
+        assert_eq!(obs[0].observed_at, base + 1800);
+
+        assert_eq!(prune_observations(&db, base + 1000).await.unwrap(), 2);
+        assert_eq!(recent_observations(&db, "a1b2c3d4e5", 10).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn last_seen_times_in_the_future_do_not_count_as_within() {
+        let db = open_memory().await.unwrap();
+        let mk = |seen: i64| -> Vec<Member> {
+            serde_json::from_str(&format!(r#"[{{ "lastSeenTime": {seen}, "deviceId": "a1b2c3d4e5", "name": "x" }}]"#)).unwrap()
+        };
+        let base = 1_000_000;
+        // Within the clock skew tolerance: counts. A year ahead, or just beyond the tolerance: it does not.
+        upsert_members(&db, mk(base + MAX_CLOCK_SKEW_SECS), base).await.unwrap();
+        upsert_members(&db, mk(base + 600 + 365 * 86_400), base + 600).await.unwrap();
+        upsert_members(&db, mk(base + 1200 + MAX_CLOCK_SKEW_SECS + 1), base + 1200).await.unwrap();
+        assert_eq!(availability(&db, "a1b2c3d4e5", base + 1200, 86_400, 900).await.unwrap(), (1, 3));
+    }
+
+    #[tokio::test]
+    async fn local_history_only_stores_changes() {
+        let db = open_memory().await.unwrap();
+        upsert_members(&db, members(), 1000).await.unwrap();
+        let local = |t: Option<i64>| vec![("b2c3d4e5f6".to_string(), t), ("ffffffffff".to_string(), t)];
+        let n_local = |db: &Db| {
+            let db = db.clone();
+            async move { recent_observations(&db, "b2c3d4e5f6", 100).await.unwrap().iter().filter(|o| o.source == "local").count() }
+        };
+        replace_local_seen(&db, local(Some(500)), 2000).await.unwrap();
+        assert_eq!(n_local(&db).await, 1);
+        // Same value in later queries: nothing is stored.
+        replace_local_seen(&db, local(Some(500)), 2030).await.unwrap();
+        replace_local_seen(&db, local(Some(500)), 2060).await.unwrap();
+        assert_eq!(n_local(&db).await, 1);
+        // Different value: new row.
+        replace_local_seen(&db, local(Some(900)), 2090).await.unwrap();
+        assert_eq!(n_local(&db).await, 2);
+        // A node that stops appearing and comes back with the same value: counts as a change.
+        replace_local_seen(&db, vec![], 2120).await.unwrap();
+        replace_local_seen(&db, local(Some(900)), 2150).await.unwrap();
+        assert_eq!(n_local(&db).await, 3);
+        // A peer unknown to Central produces no history.
+        assert!(recent_observations(&db, "ffffffffff", 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_node_seen_locally_before_central_gets_its_first_local_observation() {
+        let db = open_memory().await.unwrap();
+        let n_local = |db: &Db| {
+            let db = db.clone();
+            async move { recent_observations(&db, "a1b2c3d4e5", 100).await.unwrap().iter().filter(|o| o.source == "local").count() }
+        };
+        // The local poller sees the node while Central does not list it yet: no history.
+        replace_local_seen(&db, vec![("a1b2c3d4e5".to_string(), Some(500))], 1000).await.unwrap();
+        assert_eq!(n_local(&db).await, 0);
+        // Central lists it; the local value has not changed, but its first local observation must be stored.
+        upsert_members(&db, members(), 1010).await.unwrap();
+        replace_local_seen(&db, vec![("a1b2c3d4e5".to_string(), Some(500))], 1030).await.unwrap();
+        assert_eq!(n_local(&db).await, 1);
+        // And only once.
+        replace_local_seen(&db, vec![("a1b2c3d4e5".to_string(), Some(500))], 1060).await.unwrap();
+        assert_eq!(n_local(&db).await, 1);
     }
 
     #[tokio::test]

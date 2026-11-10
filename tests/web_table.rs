@@ -87,6 +87,29 @@ async fn serves_htmx_locally() {
 }
 
 #[tokio::test]
+async fn node_detail_with_history() {
+    let app = app_with(FIXTURE).await;
+    let (status, html) = get(&app, "/nodes/a1b2c3d4e5?max=2h").await;
+    assert_eq!(status, 200);
+    assert!(html.contains("server-one"));
+    assert!(html.contains("Últimas 24 h"));
+    assert!(html.contains("Últimos 7 d"));
+    assert!(html.contains("1 de 1") || html.contains("0 de 1"));
+    assert!(html.contains("Central"));
+    // The table links to the detail.
+    let (_, table) = get(&app, "/nodes?max=30m").await;
+    assert!(table.contains(r#"href="/nodes/a1b2c3d4e5?max=30m""#));
+}
+
+#[tokio::test]
+async fn detail_validates_the_id() {
+    let app = app_with(FIXTURE).await;
+    assert_eq!(get(&app, "/nodes/not-an-id").await.0, 404);
+    assert_eq!(get(&app, "/nodes/0000000000").await.0, 404);
+    assert_eq!(get(&app, "/nodes/%3Cscript%3E").await.0, 404);
+}
+
+#[tokio::test]
 async fn the_automatic_refresh_can_be_paused_and_resumed_from_the_server() {
     let app = app_with(FIXTURE).await;
     let unescape = |s: &str| s.replace("&#38;", "&").replace("&amp;", "&");
@@ -102,6 +125,7 @@ async fn the_automatic_refresh_can_be_paused_and_resumed_from_the_server() {
     // The preference survives the threshold form, the shortcuts, the menu and the node links.
     assert!(paused.contains(r#"<input type="hidden" name="refresh" value="off">"#));
     assert!(paused.contains(r#"href="/?max=2h&refresh=off""#));
+    assert!(paused.contains(r#"href="/nodes/a1b2c3d4e5?max=30m&refresh=off""#));
 }
 
 #[tokio::test]
@@ -112,6 +136,12 @@ async fn freshness_is_spoken_and_cells_have_their_headers() {
     let (_, table) = get(&app, "/nodes?max=2h").await;
     assert!(table.contains(r#"<span class="sr">dentro del umbral: </span>hace 10 min"#), "{table}");
     assert!(table.contains(r#"<th scope="row">server-one</th>"#));
+    // The accessible name of the ID link starts with the visible text.
+    assert!(table.contains(r#"aria-label="a1b2c3d4e5, detalle de server-one""#));
+    let (_, detail) = get(&app, "/nodes/a1b2c3d4e5?max=5m").await;
+    assert!(detail.contains(r#"<span class="sr">pasado el umbral (hasta el triple): </span>hace 10 min"#), "{detail}");
+    assert_eq!(detail.matches(r#"<caption class="sr">"#).count(), 2, "both detail tables have a caption");
+    assert!(detail.contains(r#"<th scope="row">Últimas 24 h</th>"#));
     let (_, page) = get(&app, "/").await;
     assert!(page.contains(r#"aria-describedby="max-hint""#) && page.contains(r#"<span id="max-hint" class="note">"#));
     assert!(page.contains("sin unidad son segundos"), "the help text matches what the server accepts");
@@ -159,6 +189,14 @@ async fn narrow_screens_scroll_inside_focusable_table_regions() {
     assert!(table.contains(
         r#"<div class="table-wrap" id="nodes-wrap" tabindex="0" role="region" aria-label="Tabla de nodos (se desplaza en horizontal si no cabe)">"#
     ));
+    // Every table of the detail page scrolls inside its own region, availability included.
+    let (_, detail) = get(&app, "/nodes/a1b2c3d4e5").await;
+    assert_eq!(detail.matches("<table>").count(), 2);
+    assert_eq!(detail.matches(r#"<div class="table-wrap" tabindex="0" role="region" aria-label=""#).count(), 2);
+    for t in detail.split("<table>").skip(1) {
+        assert!(t.contains("</table>\n</div>"), "a table outside its region");
+    }
+    assert!(detail.contains(r#"aria-label="Disponibilidad (se desplaza en horizontal si no cabe)""#));
     // The refresh keeps the horizontal scroll of the table region.
     let (_, js) = get(&app, "/static/app.js").await;
     assert!(js.contains("getElementById('nodes-wrap')") && js.contains("wrap.scrollLeft = tableScroll"));
@@ -169,9 +207,20 @@ async fn narrow_screens_scroll_inside_focusable_table_regions() {
 async fn long_names_and_pills_do_not_widen_the_page() {
     let app = app_with(FIXTURE).await;
     let (_, css) = get(&app, "/static/app.css").await;
-    assert!(css.contains("h1, tbody th { overflow-wrap: anywhere; }"));
+    assert!(css.contains("h1, tbody th, dd { overflow-wrap: anywhere; }"));
     assert!(css.contains("#nodes-wrap tbody th { min-width: 8rem; }"));
     assert!(css.contains("font-size: .8rem; white-space: nowrap; }"), "a pill never breaks in two lines");
+}
+
+#[tokio::test]
+async fn the_detail_of_an_unnamed_node_shows_its_id_once() {
+    let app = app_with(r#"[{"deviceId":"a1b2c3d4e5","name":"","status":"authorized"}]"#).await;
+    let (_, detail) = get(&app, "/nodes/a1b2c3d4e5").await;
+    assert!(detail.contains("<h1>a1b2c3d4e5</h1>\n<p class=\"note\">sin nombre</p>"), "{detail}");
+    assert!(!detail.contains(r#"<p class="mono">a1b2c3d4e5</p>"#));
+    let app = app_with(FIXTURE).await;
+    let (_, detail) = get(&app, "/nodes/a1b2c3d4e5").await;
+    assert!(detail.contains("<h1>server-one</h1>\n<p class=\"mono\">a1b2c3d4e5</p>"));
 }
 
 #[tokio::test]
@@ -182,7 +231,7 @@ async fn a_failed_or_stalled_poller_is_shown_as_an_error_on_every_page() {
     repo::record_poll(&db, "central", now, Ok(())).await.unwrap();
     repo::record_poll(&db, "local", now, Ok(())).await.unwrap();
     let app = web::router(AppState { db: db.clone(), settings: Arc::new(Settings::default()) });
-    let pages = ["/", "/nodes"];
+    let pages = ["/", "/nodes", "/nodes/a1b2c3d4e5"];
     let healthy = r#"<p class="status">Central: last successful query just now. Local zerotier-one: last successful query just now.</p>"#;
     for uri in pages {
         assert!(get(&app, uri).await.1.contains(healthy), "{uri}");

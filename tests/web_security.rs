@@ -62,7 +62,7 @@ async fn rejects_any_request_with_a_foreign_or_missing_host() {
     // DNS rebinding: the page of evil.example talks to this server under its own name.
     let foreign =
         |uri: &str| Request::get(uri).header("host", "evil.example").header("origin", "http://evil.example").body(Body::empty()).unwrap();
-    for uri in ["/", "/nodes", "/static/htmx.min.js"] {
+    for uri in ["/", "/nodes", "/nodes/a1b2c3d4e5", "/static/htmx.min.js"] {
         let (status, body) = send(&app, foreign(uri)).await;
         assert_eq!(status, 400, "{uri}");
         assert!(!body.contains("alpha") && body.len() < 100, "{uri}: no data in the reply: {body}");
@@ -122,8 +122,9 @@ fn has_event_handler_attribute(html: &str) -> bool {
 #[tokio::test]
 async fn every_response_carries_the_security_headers_and_pages_have_no_inline_styles() {
     let (app, _db) = setup().await;
-    let pages = ["/", "/nodes"];
-    for uri in pages.into_iter().chain(["/static/app.css", "/static/htmx.min.js", "/static/icon.svg", "/favicon.ico"]) {
+    let pages = ["/", "/nodes", "/nodes/a1b2c3d4e5"];
+    for uri in pages.into_iter().chain(["/static/app.css", "/static/htmx.min.js", "/static/icon.svg", "/favicon.ico", "/nodes/0000000000"])
+    {
         for host in [HOST, "evil.example"] {
             let (_, h, _) = get_with_headers(&app, uri, host).await;
             assert_eq!(h["content-security-policy"], web::CSP, "{uri} {host}");
@@ -151,7 +152,7 @@ async fn every_response_carries_the_security_headers_and_pages_have_no_inline_st
 #[tokio::test]
 async fn pages_carry_the_status_region_and_the_own_script() {
     let (app, _db) = setup().await;
-    for uri in ["/"] {
+    for uri in ["/", "/nodes/a1b2c3d4e5"] {
         let (_, html) = get(&app, uri).await;
         assert!(html.contains(r#"<div id="flash" class="flash" role="status" data-msg-error="No se pudo completar la operación." data-msg-offline="No se pudo contactar con el servidor."></div>"#), "{uri}");
         assert!(html.contains(r#"<script src="/static/app.js" defer></script>"#), "{uri}");
@@ -171,7 +172,7 @@ async fn pages_carry_the_status_region_and_the_own_script() {
 #[tokio::test]
 async fn the_icon_is_served_from_the_binary_and_answers_the_favicon_path() {
     let (app, _db) = setup().await;
-    for uri in ["/"] {
+    for uri in ["/", "/nodes/a1b2c3d4e5"] {
         let (_, html) = get(&app, uri).await;
         assert!(html.contains(r#"<link rel="icon" href="/static/icon.svg" type="image/svg+xml">"#), "{uri}");
     }

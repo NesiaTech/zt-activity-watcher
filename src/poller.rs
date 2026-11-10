@@ -47,23 +47,38 @@ pub async fn poll_central_once(db: &Db, client: &CentralClient, network_id: &str
     result
 }
 
-/// Queries Central every `every`, until `stop` fires.
-pub async fn run_central(db: Db, client: CentralClient, network_id: String, every: Duration, mut stop: Stop) {
+/// Observations older than this instant are deleted. `None` when the subtraction does not fit, which never
+/// cuts the history (a cutoff in the future would delete all of it).
+pub fn retention_cutoff(now: i64, retention: Duration) -> Option<i64> {
+    now.checked_sub(i64::try_from(retention.as_secs()).ok()?)
+}
+
+/// Queries Central every `every` and prunes the history, until `stop` fires.
+pub async fn run_central(db: Db, client: CentralClient, network_id: String, every: Duration, retention: Duration, mut stop: Stop) {
     let mut tick = ticker(every);
     loop {
         tokio::select! {
             biased;
             _ = stopped(&mut stop) => return,
-            _ = central_round(&db, &client, &network_id, &mut tick) => {}
+            _ = central_round(&db, &client, &network_id, &mut tick, retention) => {}
         }
     }
 }
 
-async fn central_round(db: &Db, client: &CentralClient, network_id: &str, tick: &mut Interval) {
+async fn central_round(db: &Db, client: &CentralClient, network_id: &str, tick: &mut Interval, retention: Duration) {
     tick.tick().await;
     match poll_central_once(db, client, network_id).await {
         Ok(n) => tracing::info!(nodes = n, "Central query succeeded"),
         Err(e) => tracing::warn!(code = %e, "Central query failed"),
+    }
+    let Some(cutoff) = retention_cutoff(repo::now(), retention) else {
+        tracing::warn!("history cleanup skipped: the retention period is out of range");
+        return;
+    };
+    match repo::prune_observations(db, cutoff).await {
+        Ok(n) if n > 0 => tracing::info!(deleted = n, "history cleanup"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "could not clean up history"),
     }
 }
 
@@ -328,5 +343,14 @@ mod tests {
         assert_eq!(results[..4], vec![not_a_file; 4], "FIFO, link to it, folder, device");
         let token = Ok("test-token".to_string());
         assert_eq!(results[4..], [token.clone(), token], "file and link to it");
+    }
+
+    #[test]
+    fn retention_cutoff_uses_checked_arithmetic() {
+        assert_eq!(retention_cutoff(1_000_000, Duration::from_secs(86_400)), Some(1_000_000 - 86_400));
+        assert_eq!(retention_cutoff(1_000_000, Duration::ZERO), Some(1_000_000));
+        assert_eq!(retention_cutoff(0, Duration::from_secs(3650 * 86_400)), Some(-3650 * 86_400));
+        assert_eq!(retention_cutoff(i64::MIN + 10, Duration::from_secs(11)), None, "underflow");
+        assert_eq!(retention_cutoff(1_000_000, Duration::from_secs(u64::MAX)), None, "does not fit in i64");
     }
 }
