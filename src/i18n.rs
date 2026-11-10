@@ -9,7 +9,7 @@
 //! The language of each request is decided as follows: `?lang=` (which also sets a cookie) > `lang` cookie >
 //! `Accept-Language` header > server default language (`ZTAW_LANG`, or the system locale).
 
-use crate::domain::Freshness;
+use crate::{domain::Freshness, groups::GroupError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -98,10 +98,12 @@ strings! {
     // General structure
     nav_label: "Vistas", "Views";
     nav_table: "Tabla", "Table";
+    nav_graph: "Grafo", "Graph";
     language: "Idioma", "Language";
     page_nodes: "Nodos", "Nodes";
     na: "n/d", "n/a";
     no_data: "sin dato", "no data";
+    no_group: "Sin grupo", "No group";
     no_name: "sin nombre", "unnamed";
     yes: "sí", "yes";
     no: "no", "no";
@@ -128,6 +130,7 @@ strings! {
     col_version: "Versión", "Version";
     col_seen: "Visto por última vez (controlador)", "Last seen (controller)";
     col_local: "Visto por este nodo", "Seen by this node";
+    col_group: "Grupo", "Group";
     no_nodes_yet: "Aún no hay nodos. Esperando la primera consulta a Central.", "No nodes yet. Waiting for the first query to Central.";
     // Authorization state
     status_authorized: "autorizado", "authorized";
@@ -167,15 +170,54 @@ strings! {
     no_obs: "Todavía no hay observaciones.", "There are no observations yet.";
     source_central: "Central", "Central";
     source_local: "zerotier-one local", "Local zerotier-one";
+    // Graph
+    h1_graph: "Grafo de nodos por grupo", "Graph of nodes by group";
+    groups_h: "Grupos", "Groups";
+    new_group: "Nuevo grupo", "New group";
+    name_placeholder: "Nombre", "Name";
+    new_group_color: "Color del nuevo grupo", "New group color";
+    create: "Crear", "Create";
+    no_groups_yet: "Aún no hay grupos. Crea uno y asigna nodos desde la tabla.", "There are no groups yet. Create one and assign nodes from the table.";
+    save: "Guardar", "Save";
+    delete: "Borrar", "Delete";
+    legend_label: "Leyenda", "Legend";
+    legend_stale: "Pasado el umbral, hasta el triple", "Past the threshold, up to three times";
+    legend_old: "Más allá del triple", "Beyond three times";
+    legend_unknown: "Sin dato", "No data";
+    graph_note_pre: "El color y la forma de cada nodo salen de", "The color and shape of each node come from";
+    graph_note_mid: ": la última vez que un controlador de ZeroTier vio al nodo, no que esté conectado ahora. Para asignar nodos a grupos usa el selector de la ",
+        ": the last time a ZeroTier controller saw the node, not that it is connected now. To assign nodes to groups use the selector in the ";
+    graph_note_table: "tabla", "table";
+    svg_title: "Grafo de nodos agrupados", "Graph of grouped nodes";
     flash_error: "No se pudo completar la operación.", "The operation could not be completed.";
     flash_offline: "No se pudo contactar con el servidor.", "Could not reach the server.";
+    group_autosave: "Al elegir un grupo en la tabla, se guarda solo tras un instante.", "Choosing a group in the table saves it automatically after a moment.";
+    graph_region: "Grafo (se desplaza en horizontal si no cabe)", "Graph (scrolls sideways if it does not fit)";
     nodes_region: "Tabla de nodos (se desplaza en horizontal si no cabe)", "Table of nodes (scrolls sideways if it does not fit)";
     availability_region: "Disponibilidad (se desplaza en horizontal si no cabe)", "Availability (scrolls sideways if it does not fit)";
     observations_region: "Últimas observaciones (se desplaza en horizontal si no cabe)", "Latest observations (scrolls sideways if it does not fit)";
+    svg_empty_group: "sin nodos", "no nodes";
+    svg_empty: "No hay nodos ni grupos que dibujar.", "There are no nodes or groups to draw.";
+    // Information card
+    tip_status: "Autorización", "Authorization";
+    tip_seen_ctrl: "Visto (controlador)", "Seen (controller)";
+    tip_seen_local: "Visto por este nodo", "Seen by this node";
+    tip_ips: "IPs", "IPs";
+    tip_version: "Versión", "Version";
+    tip_group: "Grupo", "Group";
     // Errors and loose responses
+    err_name: "El nombre del grupo debe tener entre 1 y 40 caracteres, sin caracteres de control", "The group name must be 1 to 40 characters, with no control characters";
+    err_color: "El color no pertenece a la paleta", "The color is not in the palette";
+    err_too_many_groups: "No se pueden crear más grupos: el máximo es 50", "No more groups can be created: the maximum is 50";
+    err_group_not_found: "grupo no encontrado", "group not found";
+    err_group_gone: "Ese grupo ya no existe (quizá se borró en otra pestaña). La lista de grupos se ha actualizado.",
+        "That group no longer exists (it may have been deleted in another tab). The list of groups has been updated.";
     err_node_not_found: "nodo no encontrado", "node not found";
+    err_group_invalid: "grupo no válido", "invalid group";
+    err_origin: "origen no permitido", "origin not allowed";
     err_host: "host no permitido", "host not allowed";
     err_cross_site: "petición desde otro sitio no permitida", "cross-site request not allowed";
+    err_internal: "error interno", "internal error";
 }
 
 impl Tr {
@@ -205,6 +247,37 @@ impl Tr {
             (Freshness::Old, Lang::Es) => "más allá del triple del umbral",
             (Freshness::Old, Lang::En) => "beyond three times the threshold",
             (Freshness::Unknown, _) => self.no_data(),
+        }
+    }
+
+    pub fn color_name(self, key: &str) -> &'static str {
+        match (key, self.0) {
+            ("blue", Lang::Es) => "Azul",
+            ("blue", Lang::En) => "Blue",
+            ("violet", Lang::Es) => "Violeta",
+            ("violet", Lang::En) => "Violet",
+            ("pink", Lang::Es) => "Rosa",
+            ("pink", Lang::En) => "Pink",
+            ("orange", Lang::Es) => "Naranja",
+            ("orange", Lang::En) => "Orange",
+            ("teal", Lang::Es) => "Turquesa",
+            ("teal", Lang::En) => "Teal",
+            ("brown", Lang::Es) => "Marrón",
+            ("brown", Lang::En) => "Brown",
+            ("lime", Lang::Es) => "Lima",
+            ("lime", Lang::En) => "Lime",
+            ("gray", Lang::Es) | (_, Lang::Es) => "Gris",
+            ("gray", Lang::En) | (_, Lang::En) => "Gray",
+        }
+    }
+
+    pub fn group_error(self, e: &GroupError) -> &'static str {
+        match e {
+            GroupError::InvalidName => self.err_name(),
+            GroupError::InvalidColor => self.err_color(),
+            GroupError::TooMany => self.err_too_many_groups(),
+            GroupError::NotFound => self.err_group_not_found(),
+            GroupError::Db(_) => self.err_internal(),
         }
     }
 
@@ -247,6 +320,15 @@ impl Tr {
         match seen {
             Some(t) => self.ago(now - t),
             None => self.no_data().to_string(),
+        }
+    }
+
+    pub fn n_nodes(self, n: usize) -> String {
+        match (self.0, n) {
+            (Lang::Es, 1) => "1 nodo".to_string(),
+            (Lang::Es, n) => format!("{n} nodos"),
+            (Lang::En, 1) => "1 node".to_string(),
+            (Lang::En, n) => format!("{n} nodes"),
         }
     }
 
@@ -347,11 +429,130 @@ impl Tr {
         }
     }
 
+    pub fn group_summary(self, color_name: &str, n: usize) -> String {
+        format!("({color_name}, {})", self.n_nodes(n))
+    }
+
+    pub fn aria_group_of(self, name: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Grupo de {name}"),
+            Lang::En => format!("Group for {name}"),
+        }
+    }
+
     pub fn aria_node_link(self, id: &str, name: &str) -> String {
         match self.0 {
             Lang::Es => format!("{id}, detalle de {name}"),
             Lang::En => format!("{id}, details of {name}"),
         }
+    }
+
+    pub fn aria_group_name(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Nombre del grupo {g}"),
+            Lang::En => format!("Name of group {g}"),
+        }
+    }
+
+    pub fn aria_group_color(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Color del grupo {g}"),
+            Lang::En => format!("Color of group {g}"),
+        }
+    }
+
+    pub fn aria_move_up(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Subir {g}"),
+            Lang::En => format!("Move {g} up"),
+        }
+    }
+
+    pub fn aria_move_down(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Bajar {g}"),
+            Lang::En => format!("Move {g} down"),
+        }
+    }
+
+    pub fn aria_delete(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Borrar {g}"),
+            Lang::En => format!("Delete {g}"),
+        }
+    }
+
+    pub fn confirm_delete(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("¿Borrar el grupo «{g}»? Sus nodos pasarán a «sin grupo»."),
+            Lang::En => format!("Delete group “{g}”? Its nodes will become “no group”."),
+        }
+    }
+
+    pub fn notice_group_created(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Grupo «{g}» creado."),
+            Lang::En => format!("Group “{g}” created."),
+        }
+    }
+
+    pub fn notice_group_saved(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Grupo «{g}» guardado."),
+            Lang::En => format!("Group “{g}” saved."),
+        }
+    }
+
+    pub fn notice_group_moved(self, g: &str, pos: usize, total: usize) -> String {
+        match self.0 {
+            Lang::Es => format!("«{g}» está ahora en la posición {pos} de {total}."),
+            Lang::En => format!("“{g}” is now in position {pos} of {total}."),
+        }
+    }
+
+    pub fn notice_group_deleted(self, g: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Grupo «{g}» borrado; sus nodos quedan sin grupo."),
+            Lang::En => format!("Group “{g}” deleted; its nodes have no group now."),
+        }
+    }
+
+    pub fn notice_node_grouped(self, node: &str, group: Option<&str>) -> String {
+        match (self.0, group) {
+            (Lang::Es, Some(g)) => format!("«{node}» asignado al grupo «{g}»."),
+            (Lang::Es, None) => format!("«{node}» queda sin grupo."),
+            (Lang::En, Some(g)) => format!("“{node}” assigned to group “{g}”."),
+            (Lang::En, None) => format!("“{node}” now has no group."),
+        }
+    }
+
+    pub fn legend_within(self, max: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("Dentro del umbral (≤ {max})"),
+            Lang::En => format!("Within the threshold (≤ {max})"),
+        }
+    }
+
+    pub fn ips_more(self, first: &str, more: usize) -> String {
+        match self.0 {
+            Lang::Es => format!("{first} (+{more} más)"),
+            Lang::En => format!("{first} (+{more} more)"),
+        }
+    }
+
+    pub fn graph_summary(self, nodes: usize, groups: usize, ungrouped: usize, max: &str) -> String {
+        match self.0 {
+            Lang::Es => format!(
+                "{nodes} nodos en {groups} grupos y {ungrouped} sin grupo. Cada nodo es un marcador con su nombre y cuándo fue visto por última vez; el umbral es {max}."
+            ),
+            Lang::En => format!(
+                "{nodes} nodes in {groups} groups and {ungrouped} without a group. Each node is a marker with its name and when it was last seen; the threshold is {max}."
+            ),
+        }
+    }
+
+    pub fn graph_summary_group(self, name: &str, n: usize) -> String {
+        format!(" {name}: {n}.")
     }
 }
 
@@ -411,6 +612,16 @@ mod tests {
     }
 
     #[test]
+    fn plurals_and_percentages() {
+        assert_eq!(Tr(Lang::Es).n_nodes(1), "1 nodo");
+        assert_eq!(Tr(Lang::Es).n_nodes(3), "3 nodos");
+        assert_eq!(Tr(Lang::En).n_nodes(1), "1 node");
+        assert_eq!(Tr(Lang::Es).pct(1, 3), "33,3\u{a0}%", "a non-breaking space before %");
+        assert_eq!(Tr(Lang::En).pct(1, 3), "33.3%");
+        assert_eq!(Tr(Lang::Es).pct(0, 0), "sin dato");
+    }
+
+    #[test]
     fn poll_errors_are_translated_and_unknown_ones_pass_through() {
         let (es, en) = (Tr(Lang::Es), Tr(Lang::En));
         assert_eq!(es.poll_error("connect"), "no se pudo conectar");
@@ -446,5 +657,25 @@ mod tests {
         assert!(Tr(Lang::En).poll_error("token_not_a_file").starts_with("the local token path is not a regular file"));
         assert!(Tr(Lang::Es).poll_error("token_unreadable:PermissionDenied").starts_with("sin permiso"));
         assert!(Tr(Lang::En).poll_error("token_unreadable:NotFound").starts_with("the local token file does not exist"));
+    }
+
+    #[test]
+    fn the_group_limit_message_quotes_the_limit() {
+        for lang in SUPPORTED {
+            assert!(Tr(lang).group_error(&GroupError::TooMany).contains(&crate::groups::MAX_GROUPS.to_string()));
+        }
+    }
+
+    #[test]
+    fn every_freshness_and_color_has_text() {
+        for lang in SUPPORTED {
+            let tr = Tr(lang);
+            for f in [Freshness::Within, Freshness::Stale, Freshness::Old, Freshness::Unknown] {
+                assert!(!tr.freshness(f).is_empty());
+            }
+        }
+        for (key, _) in crate::groups::PALETTE {
+            assert_ne!(Tr(Lang::Es).color_name(key), Tr(Lang::En).color_name(key), "the color {key} is not translated");
+        }
     }
 }

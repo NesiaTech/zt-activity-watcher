@@ -13,5 +13,6 @@
 <div id="nodes"{% if nav.refresh_on %} hx-get="/nodes?{{ nav.qs() }}" hx-trigger="every 30s" hx-swap="innerHTML"{% endif %}>
 {% include "nodes_table.html" %}
 </div>
+<p class="note">{{ tr.group_autosave() }}</p>
 <p class="note">{{ tr.note_seen_pre() }} <code>lastSeenTime</code>{{ tr.note_seen_post() }}</p>
 {% endblock %}

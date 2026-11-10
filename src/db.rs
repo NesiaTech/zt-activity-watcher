@@ -49,6 +49,19 @@ pub const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX observations_device_time ON observations (device_id, observed_at);
     CREATE INDEX observations_time ON observations (observed_at);",
+    // 3: manual groups and node assignment (a node belongs to at most one group).
+    // group_members does not reference nodes: if a node disappears from Central it keeps its assignment.
+    "CREATE TABLE groups (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL,
+        position INTEGER NOT NULL
+    );
+    CREATE TABLE group_members (
+        device_id TEXT PRIMARY KEY,
+        group_id INTEGER NOT NULL REFERENCES groups (id) ON DELETE CASCADE
+    );
+    CREATE INDEX group_members_group ON group_members (group_id);",
 ];
 
 /// Error while bringing the schema up to date.
@@ -193,9 +206,9 @@ mod tests {
 
     #[test]
     fn published_migrations_never_change() {
-        // Migrations 1 and 2 are published: their SQL must stay byte for byte as it is. A change of the schema
+        // Migrations 1 to 3 are published: their SQL must stay byte for byte as it is. A change of the schema
         // goes in a new migration appended to the end of MIGRATIONS, never in an existing one.
-        const PUBLISHED: [u64; 2] = [0x9202_8cbf_2a1a_72a7, 0xe1d0_abb6_080a_8e26];
+        const PUBLISHED: [u64; 3] = [0x9202_8cbf_2a1a_72a7, 0xe1d0_abb6_080a_8e26, 0x36db_b834_daba_ff44];
         assert!(MIGRATIONS.len() >= PUBLISHED.len(), "a published migration was removed");
         for (i, expected) in PUBLISHED.iter().enumerate() {
             assert_eq!(fnv1a64(MIGRATIONS[i].as_bytes()), *expected, "migration {} was edited", i + 1);
@@ -283,7 +296,7 @@ mod tests {
         let path = base.join("nested").join(crate::config::DB_FILE);
         let db = open(&path).await.unwrap();
         // Write something so the WAL and shared memory files exist.
-        db.call(|c| c.execute("INSERT INTO poll_state (source, last_attempt_at) VALUES ('central', 0)", [])).await.unwrap();
+        db.call(|c| c.execute("INSERT INTO groups (name, color, position) VALUES ('g', 'blue', 0)", [])).await.unwrap();
         let dir = path.parent().unwrap();
         let checks = [(base.clone(), 0o700), (dir.to_path_buf(), 0o700), (path.clone(), 0o600)];
         let wal = [dir.join(format!("{}-wal", crate::config::DB_FILE)), dir.join(format!("{}-shm", crate::config::DB_FILE))];

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}{{ tr.nav_graph() }}{% endblock %}
+{% block content %}
+<h1>{{ tr.h1_graph() }}</h1>
+<form method="get" action="/graph" class="threshold">
+<label>{{ tr.threshold_label() }} <input name="max" value="{{ max_param }}" pattern="[0-9]+[smhd]?" title="{{ tr.threshold_hint() }}" aria-describedby="max-hint"></label>
+<span id="max-hint" class="note">{{ tr.threshold_hint() }}</span>
+{% if !nav.refresh_on %}<input type="hidden" name="refresh" value="off">{% endif %}
+<button type="submit">{{ tr.apply() }}</button>
+<span>{{ tr.shortcuts() }} <a href="/graph?max=30m{{ nav.flags() }}">30m</a> · <a href="/graph?max=2h{{ nav.flags() }}">2h</a> · <a href="/graph?max=1d{{ nav.flags() }}">1d</a></span>
+</form>
+<div id="graph-area">
+{% include "graph_area.html" %}
+</div>
+<p class="note">{{ tr.graph_note_pre() }} <code>lastSeenTime</code>{{ tr.graph_note_mid() }}<a href="/?{{ nav.qs() }}">{{ tr.graph_note_table() }}</a>.</p>
+{% endblock %}

@@ -43,6 +43,22 @@ pub fn format_duration_param(d: Duration) -> String {
     }
 }
 
+/// Compact form for drawing labels ("5 min", "2 h 5 min", "3 d 2 h"). At most 9 characters.
+pub fn format_ago_short(age_secs: i64) -> String {
+    let age = age_secs.max(0);
+    if age < 60 {
+        "<1 min".to_string()
+    } else if age < 3600 {
+        format!("{} min", age / 60)
+    } else if age < 86_400 {
+        let (h, m) = (age / 3600, (age % 3600) / 60);
+        if m == 0 { format!("{h} h") } else { format!("{h} h {m} min") }
+    } else {
+        let (d, h) = (age / 86_400, (age % 86_400) / 3600);
+        if h == 0 { format!("{d} d") } else { format!("{d} d {h} h") }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freshness {
     /// Seen within the threshold.
@@ -109,6 +125,7 @@ pub struct NodeRow {
     pub last_seen_ip: Option<String>,
     /// Last packet seen by the local zerotier-one (None if there is no data or no service).
     pub local_seen: Option<i64>,
+    pub group_id: Option<i64>,
 }
 
 impl NodeRow {
@@ -137,6 +154,13 @@ mod tests {
         assert_eq!(format_duration_param(Duration::from_secs(7200)), "2h");
         assert_eq!(format_duration_param(Duration::from_secs(90)), "90s");
         assert_eq!(format_duration_param(Duration::from_secs(86_400)), "1d");
+    }
+
+    #[test]
+    fn short_time_text() {
+        assert_eq!(format_ago_short(5), "<1 min");
+        assert_eq!(format_ago_short(125 * 60), "2 h 5 min");
+        assert_eq!(format_ago_short(3 * 86_400 + 7200), "3 d 2 h");
     }
 
     #[test]

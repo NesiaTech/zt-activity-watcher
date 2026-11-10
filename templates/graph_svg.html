@@ -1,0 +1,50 @@
+<svg class="graph" viewBox="0 0 {{ a.layout.width }} {{ a.layout.height }}" role="group" aria-label="{{ tr.svg_title() }}" aria-describedby="g-desc" xmlns="http://www.w3.org/2000/svg">
+<desc id="g-desc">{{ a.summary }}</desc>
+<g aria-hidden="true">
+{% for b in a.layout.bubbles %}
+<rect class="bubble" x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}" rx="28" fill="{{ b.color }}" stroke="{{ b.color }}"{% if b.key.is_none() %} stroke-dasharray="8 6"{% endif %}/>
+<text class="ng" x="{{ b.x + 14 }}" y="{{ b.y + 24 }}">{{ b.name }} · {{ b.count }}</text>
+{% if b.count == 0 %}<text class="ns" x="{{ b.empty_x }}" y="{{ b.empty_y }}" text-anchor="middle">{{ tr.svg_empty_group() }}</text>{% endif %}
+{% endfor %}
+{% for b in a.layout.bubbles %}
+{% for n in b.nodes %}
+{% if n.fresh.css() == "within" %}<circle class="marker m-within" cx="{{ n.cx }}" cy="{{ n.cy }}" r="11"/>
+{% else if n.fresh.css() == "stale" %}<rect class="marker m-stale" x="{{ n.cx - 8 }}" y="{{ n.cy - 8 }}" width="16" height="16" transform="rotate(45 {{ n.cx }} {{ n.cy }})"/>
+{% else if n.fresh.css() == "old" %}<polygon class="marker m-old" points="{{ n.cx }},{{ n.cy - 12 }} {{ n.cx + 12 }},{{ n.cy + 10 }} {{ n.cx - 12 }},{{ n.cy + 10 }}"/>
+{% else %}<circle class="marker m-unknown" cx="{{ n.cx }}" cy="{{ n.cy }}" r="11"/><text class="ns" x="{{ n.cx }}" y="{{ n.cy + 4 }}" text-anchor="middle">?</text>
+{% endif %}
+<text class="nl" x="{{ n.lx }}" y="{{ n.ly }}" text-anchor="middle">{{ n.label }}</text>
+<text class="ns" x="{{ n.lx }}" y="{{ n.ay }}" text-anchor="middle">{{ n.ago }}</text>
+{% endfor %}
+{% endfor %}
+{% if a.layout.bubbles.is_empty() %}<text class="ns" x="480" y="46" text-anchor="middle">{{ tr.svg_empty() }}</text>{% endif %}
+</g>
+<g class="hot-layer">
+{% for b in a.layout.bubbles %}
+{% for n in b.nodes %}
+<a class="hot" href="/nodes/{{ n.id }}?{{ a.qs }}" aria-label="{{ n.aria }}" aria-describedby="nd-{{ n.id }}">
+{% if n.label != n.full_label %}<title>{{ n.full_label }}</title>{% endif %}
+<desc id="nd-{{ n.id }}">{{ a.desc(n.id) }}</desc>
+<rect class="hit" x="{{ n.x }}" y="{{ n.y }}" width="96" height="76"/>
+<rect class="ring" x="{{ n.x + 4 }}" y="{{ n.y + 2 }}" width="88" height="70" rx="10"/>
+<g class="tip" aria-hidden="true">
+<rect class="tip-bg" x="{{ n.tip.x }}" y="{{ n.tip.y }}" width="{{ n.tip.w }}" height="{{ n.tip.h }}" rx="10"/>
+<rect x="{{ n.tip.x }}" y="{{ n.tip.y + 8 }}" width="4" height="{{ n.tip.h - 16 }}" rx="2" fill="{{ b.color }}"/>
+{% if n.fresh.css() == "within" %}<circle class="marker m-within" cx="{{ n.tip.marker_x }}" cy="{{ n.tip.marker_y }}" r="6"/>
+{% else if n.fresh.css() == "stale" %}<rect class="marker m-stale" x="{{ n.tip.marker_x - 5 }}" y="{{ n.tip.marker_y - 5 }}" width="10" height="10" transform="rotate(45 {{ n.tip.marker_x }} {{ n.tip.marker_y }})"/>
+{% else if n.fresh.css() == "old" %}<polygon class="marker m-old" points="{{ n.tip.marker_x }},{{ n.tip.marker_y - 7 }} {{ n.tip.marker_x + 7 }},{{ n.tip.marker_y + 6 }} {{ n.tip.marker_x - 7 }},{{ n.tip.marker_y + 6 }}"/>
+{% else %}<circle class="marker m-unknown" cx="{{ n.tip.marker_x }}" cy="{{ n.tip.marker_y }}" r="6"/>
+{% endif %}
+<text class="tn" x="{{ n.tip.name_x }}" y="{{ n.tip.name_y }}">{{ n.tip.name }}</text>
+<text class="ti" x="{{ n.tip.name_x }}" y="{{ n.tip.id_y }}">{{ n.id }}</text>
+<line class="tip-div" x1="{{ n.tip.label_x }}" y1="{{ n.tip.divider_y }}" x2="{{ n.tip.x + n.tip.w - 12 }}" y2="{{ n.tip.divider_y }}"/>
+{% for r in n.tip.rows %}
+<text class="tl" x="{{ n.tip.label_x }}" y="{{ r.y }}">{{ r.label }}</text>
+<text class="tv" x="{{ n.tip.value_x }}" y="{{ r.y }}">{{ r.value }}</text>
+{% endfor %}
+</g>
+</a>
+{% endfor %}
+{% endfor %}
+</g>
+</svg>

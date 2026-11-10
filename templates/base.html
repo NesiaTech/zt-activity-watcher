@@ -15,6 +15,7 @@
 <div class="bar">
 <nav aria-label="{{ tr.nav_label() }}">
 <a href="/?{{ nav.qs() }}"{% if page == "table" %} aria-current="page"{% endif %}>{{ tr.nav_table() }}</a>
+<a href="/graph?{{ nav.qs() }}"{% if page == "graph" %} aria-current="page"{% endif %}>{{ tr.nav_graph() }}</a>
 </nav>
 <nav class="langs" aria-label="{{ tr.language() }}">
 <a href="?{{ nav.qs() }}&amp;lang=es" hreflang="es" lang="es"{% if tr.code() == "es" %} aria-current="true"{% endif %}>Español</a>

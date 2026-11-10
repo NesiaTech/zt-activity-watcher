@@ -1,9 +1,10 @@
+{% if let Some(notice) = t.notice %}<p hidden data-announce>{{ notice }}</p>{% endif %}
 <p class="{{ t.poll.css() }}">{{ t.poll.text }}</p>
 <div class="table-wrap" id="nodes-wrap" tabindex="0" role="region" aria-label="{{ tr.nodes_region() }}">
 <table>
 <caption class="sr">{{ tr.caption_nodes() }}</caption>
 <thead>
-<tr><th scope="col">{{ tr.col_name() }}</th><th scope="col">{{ tr.col_id() }}</th><th scope="col">{{ tr.col_ips() }}</th><th scope="col">{{ tr.col_status() }}</th><th scope="col">{{ tr.col_version() }}</th><th scope="col">{{ tr.col_seen() }}</th><th scope="col">{{ tr.col_local() }}</th></tr>
+<tr><th scope="col">{{ tr.col_name() }}</th><th scope="col">{{ tr.col_id() }}</th><th scope="col">{{ tr.col_ips() }}</th><th scope="col">{{ tr.col_status() }}</th><th scope="col">{{ tr.col_version() }}</th><th scope="col">{{ tr.col_seen() }}</th><th scope="col">{{ tr.col_local() }}</th><th scope="col">{{ tr.col_group() }}</th></tr>
 </thead>
 <tbody>
 {% for n in t.nodes %}
@@ -15,9 +16,13 @@
 <td>{{ n.agent }}</td>
 <td class="seen {{ n.fresh_css }}" title="{{ n.fresh_label }}{% if !n.seen_title.is_empty() %} · {{ n.seen_title }}{% endif %}"><span class="sym" aria-hidden="true">{{ n.fresh_symbol }}</span><span class="sr">{{ n.fresh_label }}: </span>{{ n.seen_text }}</td>
 <td>{{ n.local_text }}</td>
+<td><select id="group-{{ n.id }}" name="group" aria-label="{{ n.aria_group }}" hx-post="/nodes/{{ n.id }}/group?{{ t.nav.qs() }}" hx-trigger="change delay:700ms" hx-sync="closest #nodes:replace" hx-target="#nodes" hx-swap="innerHTML">
+<option value="">{{ tr.no_group() }}</option>
+{% for g in t.groups %}<option value="{{ g.id }}"{% if n.in_group(g.id) %} selected{% endif %}>{{ g.name }}</option>
+{% endfor %}</select></td>
 </tr>
 {% else %}
-<tr><td colspan="7">{{ tr.no_nodes_yet() }}</td></tr>
+<tr><td colspan="8">{{ tr.no_nodes_yet() }}</td></tr>
 {% endfor %}
 </tbody>
 </table>

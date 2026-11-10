@@ -125,6 +125,7 @@ async fn the_automatic_refresh_can_be_paused_and_resumed_from_the_server() {
     // The preference survives the threshold form, the shortcuts, the menu and the node links.
     assert!(paused.contains(r#"<input type="hidden" name="refresh" value="off">"#));
     assert!(paused.contains(r#"href="/?max=2h&refresh=off""#));
+    assert!(paused.contains(r#"href="/graph?max=30m&refresh=off""#));
     assert!(paused.contains(r#"href="/nodes/a1b2c3d4e5?max=30m&refresh=off""#));
 }
 
@@ -176,6 +177,11 @@ async fn a_last_seen_time_far_in_the_future_is_shown_as_no_data() {
     let (_, table) = get(&app, "/nodes").await;
     assert!(table.contains(r#"<span class="sr">sin dato: </span>sin dato"#), "{table}");
     assert!(!table.contains("hace unos segundos"));
+    let (_, graph) = get(&app, "/graph").await;
+    assert!(
+        graph.contains(r#"aria-label="server-one, sin dato, sin dato""#) && !graph.contains("&lt;1 min") && !graph.contains("&#60;1 min"),
+        "{graph}"
+    );
 }
 
 #[tokio::test]
@@ -184,6 +190,7 @@ async fn narrow_screens_scroll_inside_focusable_table_regions() {
     // The `.sr` texts in the cells are absolute: their scroll container must be positioned to clip them.
     let (_, css) = get(&app, "/static/app.css").await;
     assert!(css.contains(".table-wrap { overflow-x: auto; position: relative; }"), "{css}");
+    assert!(css.contains(".graph-wrap { overflow-x: auto; position: relative;"));
     assert!(css.contains(".table-wrap:focus-visible { outline: 2px solid var(--accent);"));
     let (_, table) = get(&app, "/nodes").await;
     assert!(table.contains(
@@ -207,8 +214,8 @@ async fn narrow_screens_scroll_inside_focusable_table_regions() {
 async fn long_names_and_pills_do_not_widen_the_page() {
     let app = app_with(FIXTURE).await;
     let (_, css) = get(&app, "/static/app.css").await;
-    assert!(css.contains("h1, tbody th, dd { overflow-wrap: anywhere; }"));
-    assert!(css.contains("#nodes-wrap tbody th { min-width: 8rem; }"));
+    assert!(css.contains("h1, tbody th, dd, .groups strong { overflow-wrap: anywhere; }"));
+    assert!(css.contains("#nodes-wrap tbody th { min-width: 8rem; }") && css.contains("#nodes-wrap select { max-width: 11rem; }"));
     assert!(css.contains("font-size: .8rem; white-space: nowrap; }"), "a pill never breaks in two lines");
 }
 
@@ -231,7 +238,7 @@ async fn a_failed_or_stalled_poller_is_shown_as_an_error_on_every_page() {
     repo::record_poll(&db, "central", now, Ok(())).await.unwrap();
     repo::record_poll(&db, "local", now, Ok(())).await.unwrap();
     let app = web::router(AppState { db: db.clone(), settings: Arc::new(Settings::default()) });
-    let pages = ["/", "/nodes", "/nodes/a1b2c3d4e5"];
+    let pages = ["/", "/nodes", "/graph", "/nodes/a1b2c3d4e5"];
     let healthy = r#"<p class="status">Central: last successful query just now. Local zerotier-one: last successful query just now.</p>"#;
     for uri in pages {
         assert!(get(&app, uri).await.1.contains(healthy), "{uri}");

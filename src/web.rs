@@ -36,7 +36,9 @@ pub fn router(state: AppState) -> Router {
         .route("/static/icon.svg", get(icon))
         // Browsers ask for this path on their own; the same icon answers it, so the console shows no 404.
         .route("/favicon.ico", get(icon))
+        .merge(crate::graph::routes())
         // Layers run from the last one added (the outermost) to the first one.
+        .layer(axum::middleware::from_fn(same_origin))
         .layer(axum::middleware::from_fn_with_state(state.clone(), lang_layer))
         .layer(axum::middleware::from_fn(fetch_metadata))
         .layer(axum::middleware::from_fn_with_state(state.clone(), allowed_host))
@@ -77,7 +79,8 @@ async fn allowed_host(State(state): State<AppState>, req: axum::extract::Request
 }
 
 /// The authority a request was sent to: its `Host` header or, when the header is missing (HTTP/2), the
-/// authority of its URI. `None` if neither is there or `Host` is not valid text.
+/// authority of its URI. `None` if neither is there or `Host` is not valid text. Both `allowed_host` and
+/// `same_origin` use it, so they always judge the same value.
 fn request_authority(req: &axum::extract::Request) -> Option<&str> {
     match req.headers().get(header::HOST) {
         Some(v) => v.to_str().ok(),
@@ -86,7 +89,7 @@ fn request_authority(req: &axum::extract::Request) -> Option<&str> {
 }
 
 /// Resource isolation with Fetch Metadata: another site can make the browser send requests here (an `<img>`
-/// pointing at a page, a form), even if it cannot read the replies. A request marked `Sec-Fetch-Site:
+/// pointing at `/graph`, a form), even if it cannot read the replies. A request marked `Sec-Fetch-Site:
 /// cross-site` is only served when it is a top-level navigation (a link followed to this app); requests
 /// without the header (older browsers, curl) and `same-origin`, `same-site` or `none` are not affected.
 async fn fetch_metadata(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -144,6 +147,36 @@ async fn lang_layer(State(state): State<AppState>, mut req: axum::extract::Reque
     }
     resp.headers_mut().append(header::VARY, header::HeaderValue::from_static("Accept-Language, Cookie"));
     resp
+}
+
+/// Defence against cross-site requests: every request that changes data must carry an `Origin`
+/// (or, failing that, a `Referer`) whose host matches the authority of the request (see `request_authority`).
+pub async fn same_origin(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use axum::http::Method;
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    let h = req.headers();
+    let host = request_authority(&req);
+    let source = h.get(header::ORIGIN).map(|v| v.to_str().ok()).or_else(|| h.get(header::REFERER).map(|v| v.to_str().ok())).flatten();
+    let ok = match (source.and_then(authority_of), host) {
+        (Some(a), Some(host)) => a.eq_ignore_ascii_case(host),
+        _ => false,
+    };
+    if ok {
+        next.run(req).await
+    } else {
+        let lang = req.extensions().get::<Lang>().copied().unwrap_or_default();
+        (StatusCode::FORBIDDEN, Tr(lang).err_origin()).into_response()
+    }
+}
+
+/// `host[:port]` of an Origin or Referer; `None` if it is not an http(s) URL (for example `null`).
+fn authority_of(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let a = &rest[..end];
+    (!a.is_empty() && !a.contains('@')).then_some(a)
 }
 
 /// Web layer error: the detail is logged and the client only gets a generic message.
@@ -255,15 +288,31 @@ pub struct NodeView {
     pub fresh_label: &'static str,
     pub fresh_symbol: &'static str,
     pub local_text: String,
+    pub group_id: Option<i64>,
+    pub aria_group: String,
     /// Accessible name of the link to the detail: the visible ID first, then the node name.
     pub aria_link: String,
+}
+
+impl NodeView {
+    pub fn in_group(&self, id: &i64) -> bool {
+        self.group_id == Some(*id)
+    }
+}
+
+pub struct GroupOption {
+    pub id: i64,
+    pub name: String,
 }
 
 pub struct TableView {
     pub nav: Nav,
     pub nodes: Vec<NodeView>,
+    pub groups: Vec<GroupOption>,
     pub max_param: String,
     pub poll: PollStatus,
+    /// Result of a group assignment, announced in the live region by `app.js`.
+    pub notice: Option<String>,
 }
 
 pub fn status_css(s: Option<&str>) -> &'static str {
@@ -334,6 +383,8 @@ pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64, local: Loc
         fresh_label: tr.freshness(fresh),
         fresh_symbol: symbol(fresh),
         local_text: local.seen_text(tr, n.local_seen, now),
+        group_id: n.group_id,
+        aria_group: tr.aria_group_of(n.display_name()),
         aria_link: tr.aria_node_link(&n.device_id, n.display_name()),
     }
 }
@@ -387,8 +438,10 @@ pub async fn table_view(state: &AppState, tr: Tr, nav: Nav) -> anyhow::Result<Ta
     Ok(TableView {
         nav,
         nodes: nodes.iter().map(|n| node_view(tr, n, now, max_secs, poll.local)).collect(),
+        groups: crate::groups::list(&state.db).await?.into_iter().map(|g| GroupOption { id: g.id, name: g.name }).collect(),
         max_param: nav.max_param(),
         poll,
+        notice: None,
     })
 }
 
@@ -525,7 +578,7 @@ async fn node_detail(
 
 #[cfg(test)]
 mod tests {
-    use super::{MaxQuery, fmt_utc, host_allowed};
+    use super::{MaxQuery, authority_of, fmt_utc, host_allowed};
     use std::time::Duration;
 
     #[test]
@@ -567,5 +620,15 @@ mod tests {
         assert!(!host_allowed(&allowed, "evil.example"));
         assert!(!host_allowed(&allowed, "localhost.:8080"));
         assert!(!host_allowed(&allowed, ""));
+    }
+
+    #[test]
+    fn origin_authority() {
+        assert_eq!(authority_of("http://127.0.0.1:8080"), Some("127.0.0.1:8080"));
+        assert_eq!(authority_of("https://zt.example/page?x=1"), Some("zt.example"));
+        assert_eq!(authority_of("null"), None);
+        assert_eq!(authority_of("http://"), None);
+        assert_eq!(authority_of("http://evil@127.0.0.1:8080"), None);
+        assert_eq!(authority_of("ftp://x"), None);
     }
 }

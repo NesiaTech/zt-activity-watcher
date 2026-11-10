@@ -190,8 +190,9 @@ fn json_list(s: String) -> Vec<String> {
 }
 
 const NODE_SELECT: &str = "SELECT n.device_id, n.name, n.status, n.ipv4, n.ipv6, n.agent_version, n.os, n.arch,
-        n.last_seen_time, n.last_seen_ip, l.last_seen, n.present
- FROM nodes n LEFT JOIN local_seen l ON l.device_id = n.device_id";
+        n.last_seen_time, n.last_seen_ip, l.last_seen, n.present, gm.group_id
+ FROM nodes n LEFT JOIN local_seen l ON l.device_id = n.device_id
+ LEFT JOIN group_members gm ON gm.device_id = n.device_id";
 
 fn map_node(r: &rusqlite::Row<'_>) -> rusqlite::Result<(NodeRow, bool)> {
     Ok((
@@ -207,6 +208,7 @@ fn map_node(r: &rusqlite::Row<'_>) -> rusqlite::Result<(NodeRow, bool)> {
             last_seen_time: r.get(8)?,
             last_seen_ip: r.get(9)?,
             local_seen: r.get(10)?,
+            group_id: r.get(12)?,
         },
         r.get::<_, i64>(11)? == 1,
     ))

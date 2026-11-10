@@ -7,6 +7,7 @@ use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 use zt_activity_watcher::{
     db::{self, Db},
+    groups,
     i18n::Lang,
     repo,
     state::{AppState, Settings},
@@ -28,6 +29,8 @@ async fn setup(default: Lang) -> (Router, Db) {
     let members: Vec<Member> = serde_json::from_str(&json).unwrap();
     repo::upsert_members(&db, members, now).await.unwrap();
     repo::record_poll(&db, "central", now, Ok(())).await.unwrap();
+    let g = groups::create(&db, "Team", "blue").await.unwrap();
+    groups::assign(&db, "a1b2c3d4e5", Some(g)).await.unwrap();
     let app = web::router(AppState {
         db: db.clone(),
         settings: Arc::new(Settings { default_max: Duration::from_secs(7200), default_lang: default, ..Settings::default() }),
@@ -61,9 +64,38 @@ async fn get(app: &Router, uri: &str, headers: &[(&str, &str)]) -> Resp {
     request(app, b.body(Body::empty()).unwrap()).await
 }
 
-const ES: &[&str] =
-    &["Tabla", "Umbral", "Aplicar", "Atajos", "Visto", "visto", "sin dato", "Nodos de la red", "Estado", "Disponibilidad", "hace "];
-const EN: &[&str] = &["Apply", "Shortcuts", "No data", "Last seen", "Threshold", "Network nodes", "Availability", " ago"];
+const ES: &[&str] = &[
+    "Tabla",
+    "Grafo",
+    "Umbral",
+    "Aplicar",
+    "Atajos",
+    "Visto",
+    "visto",
+    "sin dato",
+    "Sin grupo",
+    "Nodos de la red",
+    "Nuevo grupo",
+    "Crear",
+    "Guardar",
+    "Borrar",
+    "Estado",
+    "Disponibilidad",
+    "hace ",
+];
+const EN: &[&str] = &[
+    "Apply",
+    "Shortcuts",
+    "No group",
+    "No data",
+    "Delete",
+    "Last seen",
+    "Threshold",
+    "Network nodes",
+    "New group",
+    "Availability",
+    " ago",
+];
 
 fn assert_without(html: &str, tokens: &[&str], what: &str) {
     for t in tokens {
@@ -131,19 +163,20 @@ async fn language_selector_marks_the_current_one_and_keeps_the_threshold() {
 #[tokio::test]
 async fn english_page_has_no_spanish_leftovers_and_vice_versa() {
     let (app, db) = setup(Lang::Es).await;
-    // With local data, to also cover the local column.
+    // With local data, to also cover the card.
     repo::replace_local_seen(&db, vec![("b2c3d4e5f6".into(), Some(repo::now() - 20))], repo::now()).await.unwrap();
     repo::record_poll(&db, "local", repo::now(), Ok(())).await.unwrap();
 
-    for uri in ["/", "/nodes", "/nodes/a1b2c3d4e5", "/nodes/b2c3d4e5f6"] {
+    for uri in ["/", "/nodes", "/graph", "/nodes/a1b2c3d4e5", "/nodes/b2c3d4e5f6"] {
         let en = get(&app, uri, &[("accept-language", "en")]).await;
         assert_eq!(en.status, 200, "{uri}");
         assert_without(&en.body, ES, &format!("{uri} in English"));
         let es = get(&app, uri, &[("accept-language", "es")]).await;
         assert_without(&es.body, EN, &format!("{uri} in Spanish"));
     }
-    let en = get(&app, "/nodes/b2c3d4e5f6", &[("accept-language", "en")]).await.body;
-    assert!(en.contains("Seen by this node"));
+    let en = get(&app, "/graph", &[("accept-language", "en")]).await.body;
+    assert!(en.contains("Within the threshold (≤ 2h)") && en.contains("Seen by this node"));
+    assert!(en.contains("Delete group “Team”?"));
 }
 
 #[tokio::test]
@@ -162,6 +195,37 @@ async fn poll_errors_are_translated_when_shown() {
 }
 
 #[tokio::test]
+async fn form_errors_and_plain_replies_follow_the_language() {
+    let (app, _) = setup(Lang::Es).await;
+    let post = |uri: &str, form: &str, lang: &str| {
+        Request::post(uri)
+            .header("host", "127.0.0.1:8080")
+            .header("origin", "http://127.0.0.1:8080")
+            .header("accept-language", lang.to_string())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form.to_string()))
+            .unwrap()
+    };
+    let r = request(&app, post("/groups", "name=&color=blue", "en")).await;
+    assert!(r.body.contains("The group name must be 1 to 40 characters"));
+    let r = request(&app, post("/groups", "name=x&color=nope", "es")).await;
+    assert!(r.body.contains("El color no pertenece a la paleta"));
+    // A group deleted meanwhile: 404 with the current group area and the reason, in the page language.
+    let r = request(&app, post("/groups/999/delete", "", "en")).await;
+    assert_eq!(r.status, 404);
+    assert!(r.body.contains(r#"role="alert">That group no longer exists (it may have been deleted in another tab)."#), "{}", r.body);
+    assert!(r.body.contains(r#"<h2 id="groups-h""#) && r.body.contains("<strong>Team</strong>"), "the current groups come with it");
+    let r = request(&app, post("/groups/999/move-up", "", "es")).await;
+    assert_eq!(r.status, 404);
+    assert!(r.body.contains("Ese grupo ya no existe (quizá se borró en otra pestaña)."));
+    assert_eq!(request(&app, post("/nodes/0000000000/group", "group=", "es")).await.body, "nodo no encontrado");
+    let no_origin = Request::post("/groups").header("host", "127.0.0.1:8080").header("accept-language", "en").body(Body::empty()).unwrap();
+    let r = request(&app, no_origin).await;
+    assert_eq!((r.status, r.body.as_str()), (403, "origin not allowed"));
+    assert_eq!(get(&app, "/nodes/0000000000", &[("accept-language", "en")]).await.body, "node not found");
+}
+
+#[tokio::test]
 async fn percentage_uses_the_language_format() {
     let (app, _) = setup(Lang::Es).await;
     let es = get(&app, "/nodes/a1b2c3d4e5", &[("accept-language", "es")]).await.body;
@@ -175,6 +239,8 @@ async fn spanish_wording_uses_plain_terms() {
     let (app, _) = setup(Lang::Es).await;
     let table = get(&app, "/", &[("accept-language", "es")]).await.body;
     assert!(table.contains(">Autorización</th>") && table.contains(">Visto por última vez (controlador)</th>"));
+    let graph = get(&app, "/graph", &[("accept-language", "en")]).await.body;
+    assert!(graph.contains("Graph of nodes by group") && graph.contains(r#"aria-label="Graph of grouped nodes""#));
     let table = get(&app, "/nodes", &[("accept-language", "en")]).await.body;
-    assert!(table.contains(">Authorization</th>"));
+    assert!(table.contains(r#"aria-label="Group for alpha""#) && table.contains(">Authorization</th>"));
 }

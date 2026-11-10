@@ -27,15 +27,18 @@ nav a[aria-current="page"] { color: var(--fg); border-bottom: 2px solid var(--fg
 main { max-width: 72rem; margin: 0 auto; padding: 1rem; }
 a { color: var(--accent); }
 h1 { font-size: 1.4rem; margin: .2rem 0 1rem; }
-/* Names without spaces (node names reach 256 characters) break anywhere instead of widening the page. */
-h1, tbody th, dd { overflow-wrap: anywhere; }
-/* In the nodes table the name column keeps a readable width. */
+/* Names without spaces (node names reach 256 characters, group names 40) break anywhere instead of widening the page. */
+h1, tbody th, dd, .groups strong { overflow-wrap: anywhere; }
+/* In the nodes table the name column keeps a readable width, and a long group name does not widen every selector. */
 #nodes-wrap tbody th { min-width: 8rem; }
+#nodes-wrap select { max-width: 11rem; }
 .note, .status { color: var(--muted); font-size: .9rem; }
 .threshold { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-bottom: 1rem; }
 .threshold input { width: 6em; }
 input, select, button { font: inherit; padding: .25rem .5rem; border: 1px solid var(--control-border); border-radius: 6px; background: var(--bg); color: var(--fg); max-width: 100%; min-width: 0; }
+input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--old); box-shadow: 0 0 0 1px var(--old); }
 button { cursor: pointer; }
+button:disabled, button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 /* Scroll containers are positioned: the visually hidden `.sr` texts inside them (absolute) are then clipped by
    the container instead of widening the page. */
 .table-wrap { overflow-x: auto; position: relative; }
@@ -52,8 +55,50 @@ code, .mono { font-family: ui-monospace, monospace; font-size: .85rem; }
 .seen .sym { display: inline-block; width: 1.2em; }
 /* Visually hidden text, still read by screen readers. */
 .sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; list-style: none; padding: 0; margin: .5rem 0; font-size: .9rem; }
+.legend svg { vertical-align: middle; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .8rem 1rem; margin: 1rem 0; }
+.groups h2 { font-size: 1.05rem; margin: .1rem 0 .6rem; }
+/* The heading takes the focus when a deleted group takes the focused control with it: visible from the keyboard only. */
+.groups h2:focus:not(:focus-visible) { outline: none; }
+.groups h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.groups li { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .3rem 0; }
+.groups ul { list-style: none; padding: 0; margin: 0; }
+.groups form { display: inline-flex; flex-wrap: wrap; gap: .3rem; align-items: center; max-width: 100%; }
+.groups label { display: inline-flex; flex-wrap: wrap; gap: .3rem; align-items: center; max-width: 100%; }
+.groups input[name="name"] { width: 12em; }
+.swatch { display: inline-block; width: 1em; height: 1em; border-radius: 3px; border: 1px solid var(--line); vertical-align: middle; background: #6b7280; }
+/* One class per palette key (src/groups.rs PALETTE): no inline styles under the CSP. */
+.sw-blue { background: #2563eb; } .sw-violet { background: #7c3aed; } .sw-pink { background: #db2777; } .sw-orange { background: #ea580c; }
+.sw-teal { background: #0891b2; } .sw-brown { background: #92400e; } .sw-gray { background: #6b7280; } .sw-lime { background: #65a30d; }
 .error { color: var(--old); font-weight: 600; }
+/* The error of the "new group" form, on its own line under the fields. */
+.groups .form-error { flex-basis: 100%; margin: 0; }
 /* Live region for results and errors of HTMX requests (filled by /static/app.js). */
 .flash { position: fixed; left: 1rem; bottom: 1rem; max-width: calc(100% - 2rem); z-index: 10; margin: 0; }
 .flash:not(:empty) { background: var(--panel); color: var(--fg); border: 1px solid var(--control-border); border-radius: 8px; padding: .5rem .8rem; box-shadow: 0 4px 14px rgb(0 0 0 / .25); }
+/* The graph keeps a legible minimum width and scrolls sideways on narrow screens. */
+.graph-wrap { overflow-x: auto; position: relative; border-radius: 10px; }
+.graph-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+svg.graph { width: 100%; min-width: 720px; height: auto; display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+svg .bubble { fill-opacity: .12; stroke-width: 2; }
+svg text { fill: var(--fg); font-family: system-ui, sans-serif; }
+svg .nl { font-size: 11px; } svg .ng { font-size: 13px; font-weight: 600; } svg .ns { font-size: 10px; fill: var(--muted); }
+svg .m-within { fill: var(--within); stroke: var(--within); }
+svg .m-stale { fill: var(--stale); stroke: var(--stale); }
+svg .m-old { fill: var(--bg); stroke: var(--old); stroke-width: 2.5; }
+svg .m-unknown { fill: var(--bg); stroke: var(--unknown); stroke-width: 2; stroke-dasharray: 3 2; }
+svg .nl, svg .ns { paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
+svg a.hot { cursor: pointer; outline: none; }
+svg .hit { fill: transparent; }
+svg .ring { fill: none; stroke: var(--accent); stroke-width: 2; opacity: 0; transition: opacity .12s; }
+svg a.hot:hover .ring, svg a.hot:focus-visible .ring { opacity: 1; }
+svg .tip { opacity: 0; pointer-events: none; transition: opacity .12s ease-out; filter: drop-shadow(0 4px 10px rgb(0 0 0 / .35)); }
+svg a.hot:hover .tip, svg a.hot:focus-visible .tip { opacity: 1; }
+svg .tip-bg { fill: var(--panel); stroke: var(--line); stroke-width: 1; }
+svg .tip-div { stroke: var(--line); stroke-width: 1; }
+svg .tn { font-size: 13px; font-weight: 700; }
+svg .ti { font: 10.5px ui-monospace, monospace; fill: var(--muted); }
+svg .tl { font-size: 11px; fill: var(--muted); }
+svg .tv { font-size: 11px; }
+@media (prefers-reduced-motion: reduce) { svg .tip, svg .ring { transition: none !important; } }

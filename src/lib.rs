@@ -4,7 +4,10 @@
 pub mod config;
 pub mod db;
 pub mod domain;
+pub mod graph;
+pub mod groups;
 pub mod i18n;
+pub mod layout;
 pub mod poller;
 pub mod repo;
 pub mod secret;

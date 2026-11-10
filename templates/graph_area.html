@@ -1,0 +1,44 @@
+<p class="{{ a.poll.css() }}">{{ a.poll.text }}</p>
+{% if !a.create_failed %}{% if let Some(err) = a.error %}<p class="error" id="group-error" role="alert">{{ err }}</p>{% endif %}{% endif %}
+{% if let Some(notice) = a.notice %}<p hidden data-announce>{{ notice }}</p>{% endif %}
+
+<section class="panel groups" aria-labelledby="groups-h">
+<h2 id="groups-h" tabindex="-1">{{ tr.groups_h() }}</h2>
+<form hx-post="/groups?{{ a.qs }}" hx-target="#graph-area" hx-swap="innerHTML">
+<label>{{ tr.new_group() }} <input id="new-group-name" name="name" value="{{ a.new_name }}" required maxlength="40" placeholder="{{ tr.name_placeholder() }}"{% if a.new_name_invalid %} aria-invalid="true" aria-describedby="group-error"{% endif %}></label>
+<label><span class="sr">{{ tr.new_group_color() }}</span><select id="new-group-color" name="color"{% if a.new_color_invalid %} aria-invalid="true" aria-describedby="group-error"{% endif %}>{% for c in a.colors %}<option value="{{ c.key }}"{% if c.key == a.new_color %} selected{% endif %}>{{ c.name }}</option>{% endfor %}</select></label>
+<button id="new-group-create" type="submit">{{ tr.create() }}</button>
+{% if a.create_failed %}{% if let Some(err) = a.error %}<p class="error form-error" id="group-error" role="alert">{{ err }}</p>{% endif %}{% endif %}
+</form>
+{% if a.groups.is_empty() %}
+<p class="note">{{ tr.no_groups_yet() }}</p>
+{% else %}
+<ul role="list">
+{% for g in a.groups %}
+<li>
+<span class="swatch sw-{{ g.swatch }}" aria-hidden="true"></span>
+<strong>{{ g.name }}</strong> <span class="note">{{ g.summary }}</span>
+<form hx-post="/groups/{{ g.id }}/edit?{{ a.qs }}" hx-target="#graph-area" hx-swap="innerHTML">
+<input id="g{{ g.id }}-name" name="name" value="{{ g.name }}" required maxlength="40" aria-label="{{ g.aria_name }}">
+<select id="g{{ g.id }}-color" name="color" aria-label="{{ g.aria_color }}">{% for c in a.colors %}<option value="{{ c.key }}"{% if c.key == g.color_key %} selected{% endif %}>{{ c.name }}</option>{% endfor %}</select>
+<button id="g{{ g.id }}-save" type="submit">{{ tr.save() }}</button>
+</form>
+<button id="g{{ g.id }}-up" type="button" hx-post="/groups/{{ g.id }}/move-up?{{ a.qs }}" hx-target="#graph-area" hx-swap="innerHTML" aria-label="{{ g.aria_up }}"{% if !g.can_up %} aria-disabled="true"{% endif %}>↑</button>
+<button id="g{{ g.id }}-down" type="button" hx-post="/groups/{{ g.id }}/move-down?{{ a.qs }}" hx-target="#graph-area" hx-swap="innerHTML" aria-label="{{ g.aria_down }}"{% if !g.can_down %} aria-disabled="true"{% endif %}>↓</button>
+<button id="g{{ g.id }}-delete" type="button" hx-post="/groups/{{ g.id }}/delete?{{ a.qs }}" hx-target="#graph-area" hx-swap="innerHTML" hx-confirm="{{ g.confirm_delete }}" aria-label="{{ g.aria_delete }}">{{ tr.delete() }}</button>
+</li>
+{% endfor %}
+</ul>
+{% endif %}
+</section>
+
+<ul class="legend" role="list" aria-label="{{ tr.legend_label() }}">
+<li><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><circle class="m-within" r="9"/></svg> {{ a.legend_within }}</li>
+<li><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><rect class="m-stale" x="-8" y="-8" width="16" height="16" transform="rotate(45)"/></svg> {{ tr.legend_stale() }}</li>
+<li><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><polygon class="m-old" points="0,-10 10,8 -10,8"/></svg> {{ tr.legend_old() }}</li>
+<li><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><circle class="m-unknown" r="9"/></svg> {{ tr.legend_unknown() }}</li>
+</ul>
+
+<div class="graph-wrap" tabindex="0" role="region" aria-label="{{ tr.graph_region() }}">
+{% include "graph_svg.html" %}
+</div>
