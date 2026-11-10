@@ -3,7 +3,7 @@
 
 //! Configuration through environment variables. Secrets are read once and live in `Secret`.
 
-use crate::{domain::parse_duration, secret::Secret, zt};
+use crate::{domain::parse_duration, i18n::Lang, secret::Secret, zt};
 use anyhow::{Context, Result, anyhow, bail};
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -22,6 +22,10 @@ pub struct Config {
     pub default_max: Duration,
     pub bind: SocketAddr,
     pub db_path: PathBuf,
+    /// Interface language when the browser does not indicate any.
+    pub lang: Lang,
+    /// Accepted values of the `Host` header; see [`allowed_hosts`].
+    pub allowed_hosts: Vec<String>,
 }
 
 /// Default base URL of the ZeroTier Central API.
@@ -29,6 +33,37 @@ pub const DEFAULT_CENTRAL_URL: &str = "https://central.zerotier.com";
 
 /// Default listen address.
 pub const DEFAULT_BIND: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080));
+
+/// Values of the `Host` header the web server accepts, in lowercase: the loopback names with the listening
+/// port (also without it on port 80), the listening address itself and the extra hosts of `ZTAW_ALLOWED_HOSTS`.
+/// Requests with any other `Host` are rejected, which defeats DNS rebinding.
+pub fn allowed_hosts(bind: &SocketAddr, extra: &[String]) -> Vec<String> {
+    let port = bind.port();
+    let mut hosts = Vec::new();
+    for name in ["127.0.0.1", "localhost", "[::1]"] {
+        hosts.push(format!("{name}:{port}"));
+        if port == 80 {
+            hosts.push(name.to_string());
+        }
+    }
+    hosts.push(bind.to_string());
+    hosts.extend(extra.iter().map(|h| h.to_ascii_lowercase()));
+    hosts.sort();
+    hosts.dedup();
+    hosts
+}
+
+/// Parses `ZTAW_ALLOWED_HOSTS`: a comma-separated list of `host` or `host:port` values.
+fn parse_allowed_hosts(value: &str) -> Result<Vec<String>> {
+    let mut hosts = Vec::new();
+    for item in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !item.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b)) {
+            bail!("ZTAW_ALLOWED_HOSTS must be a comma-separated list of host or host:port values");
+        }
+        hosts.push(item.to_ascii_lowercase());
+    }
+    Ok(hosts)
+}
 
 /// File name of the database inside the data directory.
 pub const DB_FILE: &str = "zt-activity-watcher.sqlite";
@@ -66,6 +101,16 @@ impl Config {
             Some(v) => v.parse().with_context(|| "ZTAW_BIND must look like IP:port, for example 127.0.0.1:8080")?,
             None => DEFAULT_BIND,
         };
+        let extra_hosts = match get("ZTAW_ALLOWED_HOSTS") {
+            Some(v) => parse_allowed_hosts(&v)?,
+            None => Vec::new(),
+        };
+
+        // ZTAW_LANG wins; otherwise the system language; if it is not recognised, English.
+        let lang = match get("ZTAW_LANG") {
+            Some(v) => Lang::parse(&v).with_context(|| "ZTAW_LANG must be es or en")?,
+            None => Lang::from_system_locale(|k| get(k)).unwrap_or(Lang::En),
+        };
 
         let data_dir = get("ZTAW_DATA_DIR").map(PathBuf::from).unwrap_or(data_dir);
 
@@ -85,6 +130,8 @@ impl Config {
             default_max: dur("ZTAW_SEEN_THRESHOLD", "2h")?,
             bind,
             db_path: data_dir.join(DB_FILE),
+            lang,
+            allowed_hosts: allowed_hosts(&bind, &extra_hosts),
         })
     }
 }
@@ -115,6 +162,16 @@ mod tests {
     }
 
     #[test]
+    fn default_language_is_ztaw_lang_then_system_locale_then_english() {
+        let c = |extra: &[(&str, &str)]| Config::from_lookup(lookup(extra), PathBuf::new());
+        assert_eq!(c(&[]).unwrap().lang, Lang::En, "without ZTAW_LANG or a recognisable locale");
+        assert_eq!(c(&[("LANG", "es_ES.UTF-8")]).unwrap().lang, Lang::Es);
+        assert_eq!(c(&[("LANG", "es_ES.UTF-8"), ("ZTAW_LANG", "en")]).unwrap().lang, Lang::En, "ZTAW_LANG wins");
+        assert_eq!(c(&[("LANG", "fr_FR.UTF-8")]).unwrap().lang, Lang::En);
+        assert!(c(&[("ZTAW_LANG", "fr")]).is_err());
+    }
+
+    #[test]
     fn data_dir_can_be_overridden() {
         let c = Config::from_lookup(lookup(&[("ZTAW_DATA_DIR", "/elsewhere")]), PathBuf::from("/tmp/d")).unwrap();
         assert_eq!(c.db_path, PathBuf::from("/elsewhere").join(DB_FILE));
@@ -124,6 +181,24 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn the_default_directory_is_tech_nesia() {
         assert!(default_data_dir().ends_with("Library/Application Support/tech.nesia.zt-activity-watcher"), "{:?}", default_data_dir());
+    }
+
+    #[test]
+    fn allowed_hosts_cover_loopback_the_bind_address_and_the_extra_ones() {
+        let c = Config::from_lookup(lookup(&[]), PathBuf::new()).unwrap();
+        assert_eq!(c.allowed_hosts, ["127.0.0.1:8080", "[::1]:8080", "localhost:8080"]);
+        let c = Config::from_lookup(
+            lookup(&[("ZTAW_BIND", "192.0.2.5:9000"), ("ZTAW_ALLOWED_HOSTS", " Watcher.Example , watcher.example:443,")]),
+            PathBuf::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            c.allowed_hosts,
+            ["127.0.0.1:9000", "192.0.2.5:9000", "[::1]:9000", "localhost:9000", "watcher.example", "watcher.example:443"]
+        );
+        let on_80: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        assert!(allowed_hosts(&on_80, &[]).contains(&"localhost".to_string()), "port 80 is omitted by browsers");
+        assert!(Config::from_lookup(lookup(&[("ZTAW_ALLOWED_HOSTS", "evil.example/path")]), PathBuf::new()).is_err());
     }
 
     #[test]

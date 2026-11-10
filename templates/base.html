@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="{{ tr.code() }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · ZeroTier</title>
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true}'>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+<div class="bar">
+<nav aria-label="{{ tr.nav_label() }}">
+<a href="/?{{ nav.qs() }}"{% if page == "table" %} aria-current="page"{% endif %}>{{ tr.nav_table() }}</a>
+</nav>
+<nav class="langs" aria-label="{{ tr.language() }}">
+<a href="?{{ nav.qs() }}&amp;lang=es" hreflang="es" lang="es"{% if tr.code() == "es" %} aria-current="true"{% endif %}>Español</a>
+<a href="?{{ nav.qs() }}&amp;lang=en" hreflang="en" lang="en"{% if tr.code() == "en" %} aria-current="true"{% endif %}>English</a>
+</nav>
+</div>
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+<div id="flash" class="flash" role="status" data-msg-error="{{ tr.flash_error() }}" data-msg-offline="{{ tr.flash_offline() }}"></div>
+</body>
+</html>

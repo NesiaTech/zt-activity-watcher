@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: 2026 Iván Hernández Cazorla (Nesia Tech)
+
+//! Web routes: full pages and HTMX fragments.
+
+use crate::{
+    domain::{Freshness, NodeRow, format_duration_param, parse_duration, plausible_seen},
+    i18n::{Lang, Tr},
+    repo,
+    state::AppState,
+};
+use askama::Template;
+use axum::{
+    Extension, Router,
+    extract::{Query, State},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use serde::Deserialize;
+use std::time::Duration;
+
+const HTMX: &str = include_str!("../assets/htmx.min.js");
+const APP_CSS: &str = include_str!("../assets/app.css");
+const APP_JS: &str = include_str!("../assets/app.js");
+const ICON: &str = include_str!("../assets/icon.svg");
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/nodes", get(nodes_table))
+        .route("/static/htmx.min.js", get(htmx))
+        .route("/static/app.css", get(app_css))
+        .route("/static/app.js", get(app_js))
+        .route("/static/icon.svg", get(icon))
+        // Browsers ask for this path on their own; the same icon answers it, so the console shows no 404.
+        .route("/favicon.ico", get(icon))
+        // Layers run from the last one added (the outermost) to the first one.
+        .layer(axum::middleware::from_fn_with_state(state.clone(), lang_layer))
+        .layer(axum::middleware::from_fn(fetch_metadata))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), allowed_host))
+        .layer(axum::middleware::from_fn(security_headers))
+        .with_state(state)
+}
+
+/// Content-Security-Policy of every response: scripts, styles, images and requests only from this origin,
+/// no inline code or styles, no plugins, no `<base>` and no framing.
+pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
+                       form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/// Security headers on every response, rejections and static files included.
+async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    use header::HeaderValue;
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    resp
+}
+
+/// Defence against DNS rebinding: whatever its method, a request is only served if its `Host` (or, when the
+/// header is missing, the authority of an HTTP/2 request) is one of `Settings::allowed_hosts`, compared
+/// without case. A foreign page whose name has been rebound to this address sends its own name as `Host`.
+async fn allowed_host(State(state): State<AppState>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let host = request_authority(&req);
+    if host.is_some_and(|h| host_allowed(&state.settings.allowed_hosts, h)) {
+        next.run(req).await
+    } else {
+        tracing::debug!("request rejected: Host not allowed");
+        // This check runs before the language is chosen, so the short reply carries both languages.
+        let text = format!("{} / {}", Tr(Lang::Es).err_host(), Tr(Lang::En).err_host());
+        (StatusCode::BAD_REQUEST, text).into_response()
+    }
+}
+
+/// The authority a request was sent to: its `Host` header or, when the header is missing (HTTP/2), the
+/// authority of its URI. `None` if neither is there or `Host` is not valid text.
+fn request_authority(req: &axum::extract::Request) -> Option<&str> {
+    match req.headers().get(header::HOST) {
+        Some(v) => v.to_str().ok(),
+        None => req.uri().authority().map(|a| a.as_str()),
+    }
+}
+
+/// Resource isolation with Fetch Metadata: another site can make the browser send requests here (an `<img>`
+/// pointing at a page, a form), even if it cannot read the replies. A request marked `Sec-Fetch-Site:
+/// cross-site` is only served when it is a top-level navigation (a link followed to this app); requests
+/// without the header (older browsers, curl) and `same-origin`, `same-site` or `none` are not affected.
+async fn fetch_metadata(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if cross_site_allowed(&req) {
+        next.run(req).await
+    } else {
+        tracing::debug!("request rejected: cross-site and not a navigation");
+        // Like the Host check, this runs before the language is chosen.
+        let text = format!("{} / {}", Tr(Lang::Es).err_cross_site(), Tr(Lang::En).err_cross_site());
+        (StatusCode::FORBIDDEN, text).into_response()
+    }
+}
+
+fn cross_site_allowed(req: &axum::extract::Request) -> bool {
+    use axum::http::Method;
+    let h = req.headers();
+    let value = |name: &str| h.get(name).map(|v| v.to_str().unwrap_or_default());
+    if value("sec-fetch-site").is_none_or(|site| !site.eq_ignore_ascii_case("cross-site")) {
+        return true;
+    }
+    matches!(*req.method(), Method::GET | Method::HEAD)
+        && value("sec-fetch-mode").is_some_and(|m| m.eq_ignore_ascii_case("navigate"))
+        && value("sec-fetch-dest").is_none_or(|d| d.eq_ignore_ascii_case("document"))
+}
+
+/// Whether `host` (`host[:port]`) is one of the allowed values, ignoring ASCII case.
+pub fn host_allowed(allowed: &[String], host: &str) -> bool {
+    allowed.iter().any(|a| a.eq_ignore_ascii_case(host))
+}
+
+/// Decides the language of each request and stores it in the extensions: `?lang=` (which also sets the cookie)
+/// > `lang` cookie > `Accept-Language` > server default language.
+async fn lang_layer(State(state): State<AppState>, mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let from_query = req
+        .uri()
+        .query()
+        .and_then(|q| url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "lang").map(|(_, v)| v.into_owned()))
+        .and_then(|v| Lang::parse(&v));
+    let headers = req.headers();
+    let from_cookie = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| c.split(';').find_map(|p| p.trim().strip_prefix("lang=")))
+        .and_then(Lang::parse);
+    let from_header = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).and_then(Lang::from_accept_language);
+    let lang = from_query.or(from_cookie).or(from_header).unwrap_or(state.settings.default_lang);
+    req.extensions_mut().insert(lang);
+
+    let mut resp = next.run(req).await;
+    if let Some(chosen) = from_query {
+        let cookie = format!("lang={}; Path=/; Max-Age=31536000; SameSite=Lax", chosen.code());
+        if let Ok(v) = header::HeaderValue::from_str(&cookie) {
+            resp.headers_mut().append(header::SET_COOKIE, v);
+        }
+    }
+    resp.headers_mut().append(header::VARY, header::HeaderValue::from_static("Accept-Language, Cookie"));
+    resp
+}
+
+/// Web layer error: the detail is logged and the client only gets a generic message.
+pub struct AppError(anyhow::Error);
+
+impl<E: Into<anyhow::Error>> From<E> for AppError {
+    fn from(e: E) -> Self {
+        AppError(e.into())
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        tracing::error!(error = %self.0, "internal error");
+        (StatusCode::INTERNAL_SERVER_ERROR, "error interno / internal error").into_response()
+    }
+}
+
+pub fn render<T: Template>(t: &T) -> Result<Html<String>, AppError> {
+    Ok(Html(t.render()?))
+}
+
+/// Query parameters shared by the pages and fragments: the threshold (`max`) and the paused table refresh
+/// (`refresh=off`). Unknown or invalid values fall back to the defaults.
+#[derive(Debug, Deserialize, Default)]
+pub struct MaxQuery {
+    pub max: Option<String>,
+    pub refresh: Option<String>,
+}
+
+impl MaxQuery {
+    pub fn resolve(&self, default: Duration) -> Duration {
+        self.max.as_deref().and_then(parse_duration).unwrap_or(default)
+    }
+
+    pub fn nav(&self, default: Duration) -> Nav {
+        Nav { max: self.resolve(default), refresh_on: self.refresh.as_deref() != Some("off") }
+    }
+}
+
+/// View preferences that links carry from page to page, so that switching view or language keeps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Nav {
+    pub max: Duration,
+    /// Periodic refresh of the table (`refresh=off` pauses it).
+    pub refresh_on: bool,
+}
+
+impl Nav {
+    pub fn max_param(&self) -> String {
+        format_duration_param(self.max)
+    }
+
+    fn query(&self, refresh_on: bool) -> String {
+        format!("max={}{}", self.max_param(), Self::flags_of(refresh_on))
+    }
+
+    fn flags_of(refresh_on: bool) -> String {
+        let mut flags = String::new();
+        if !refresh_on {
+            flags.push_str("&refresh=off");
+        }
+        flags
+    }
+
+    /// `max=2h`, followed by the non-default preferences (`&refresh=off`).
+    pub fn qs(&self) -> String {
+        self.query(self.refresh_on)
+    }
+
+    /// The non-default preferences alone, for links that set their own threshold.
+    pub fn flags(&self) -> String {
+        Self::flags_of(self.refresh_on)
+    }
+
+    pub fn qs_toggle_refresh(&self) -> String {
+        self.query(!self.refresh_on)
+    }
+}
+
+async fn htmx() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=86400")], HTMX)
+}
+
+/// The app's own files change with each version, so the browser revalidates them on every load.
+async fn app_css() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], APP_CSS)
+}
+
+async fn app_js() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], APP_JS)
+}
+
+async fn icon() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-cache")], ICON)
+}
+
+pub struct NodeView {
+    pub id: String,
+    pub name: String,
+    pub has_name: bool,
+    pub ips: Vec<String>,
+    pub status: &'static str,
+    pub status_css: &'static str,
+    pub agent: String,
+    pub seen_text: String,
+    pub seen_title: String,
+    pub fresh_css: &'static str,
+    pub fresh_label: &'static str,
+    pub fresh_symbol: &'static str,
+}
+
+pub struct TableView {
+    pub nav: Nav,
+    pub nodes: Vec<NodeView>,
+    pub max_param: String,
+    pub poll: PollStatus,
+}
+
+pub fn status_css(s: Option<&str>) -> &'static str {
+    match s {
+        Some("authorized") => "ok",
+        Some("not_authorized") => "warn",
+        Some("rejected") => "bad",
+        _ => "none",
+    }
+}
+
+pub fn symbol(f: Freshness) -> &'static str {
+    match f {
+        Freshness::Within => "●",
+        Freshness::Stale => "◐",
+        Freshness::Old => "○",
+        Freshness::Unknown => "?",
+    }
+}
+
+/// An epoch in seconds as `YYYY-MM-DD HH:MM UTC`, or empty outside the years 0000 to 9999.
+pub fn fmt_utc(ts: i64) -> String {
+    jiff::civil::DateTime::constant(1970, 1, 1, 0, 0, 0, 0)
+        .checked_add(jiff::SignedDuration::from_secs(ts))
+        .ok()
+        .filter(|d| d.year() >= 0)
+        .map(|d| d.strftime("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64) -> NodeView {
+    let fresh = Freshness::of(n.last_seen_time, now, max_secs);
+    NodeView {
+        id: n.device_id.clone(),
+        name: n.display_name().to_string(),
+        has_name: !n.name.trim().is_empty(),
+        ips: n.ips().into_iter().map(String::from).collect(),
+        status: tr.status(n.status.as_deref()),
+        status_css: status_css(n.status.as_deref()),
+        agent: n.agent_version.clone().unwrap_or_else(|| "—".into()),
+        // A time far in the future is shown as no data, like its freshness; the UTC title keeps the real value.
+        seen_text: tr.ago_text(plausible_seen(n.last_seen_time, now), now),
+        seen_title: n.last_seen_time.map(fmt_utc).unwrap_or_default(),
+        fresh_css: fresh.css(),
+        fresh_label: tr.freshness(fresh),
+        fresh_symbol: symbol(fresh),
+    }
+}
+
+/// State of the poller, as one line of text for every page that shows polled data.
+pub struct PollStatus {
+    pub text: String,
+    /// A poller failed or stopped: the data on the page may be out of date, so the line is shown as an error.
+    pub warn: bool,
+}
+
+impl PollStatus {
+    pub fn css(&self) -> &'static str {
+        if self.warn { "status error" } else { "status" }
+    }
+}
+
+pub(crate) async fn poll_status(state: &AppState, tr: Tr, now: i64) -> anyhow::Result<PollStatus> {
+    // A poller whose last attempt is too old has stopped, whatever its last result was.
+    let stalled = |s: &repo::PollState, interval| now.saturating_sub(s.last_attempt_at) > repo::stale_after(interval);
+    let central_interval = state.settings.central_interval;
+    let (central, central_warn) = match repo::poll_state(&state.db, crate::poller::SOURCE_CENTRAL).await? {
+        None => (tr.st_never().to_string(), false),
+        Some(s) if stalled(&s, central_interval) => (tr.st_stalled(&tr.ago_text(Some(s.last_attempt_at), now)), true),
+        Some(s) if s.healthy_at(now, central_interval) => (tr.st_ok(&tr.ago_text(s.last_ok_at, now)), false),
+        Some(s) => (tr.st_failed(&tr.poll_error(&s.last_error.unwrap_or_default()), &tr.ago_text(s.last_ok_at, now)), true),
+    };
+    let text = format!("{}: {central}.", tr.label_central());
+    Ok(PollStatus { text, warn: central_warn })
+}
+
+pub async fn table_view(state: &AppState, tr: Tr, nav: Nav) -> anyhow::Result<TableView> {
+    let now = repo::now();
+    let poll = poll_status(state, tr, now).await?;
+    let max_secs = nav.max.as_secs() as i64;
+    let nodes = repo::list_nodes(&state.db).await?;
+    Ok(TableView { nav, nodes: nodes.iter().map(|n| node_view(tr, n, now, max_secs)).collect(), max_param: nav.max_param(), poll })
+}
+
+#[derive(Template)]
+#[template(path = "index.html")]
+struct IndexTemplate {
+    tr: Tr,
+    page: &'static str,
+    max_param: String,
+    nav: Nav,
+    t: TableView,
+}
+
+#[derive(Template)]
+#[template(path = "nodes_table.html")]
+pub(crate) struct NodesTableTemplate {
+    pub(crate) tr: Tr,
+    pub(crate) t: TableView,
+}
+
+async fn index(
+    State(state): State<AppState>,
+    Extension(lang): Extension<Lang>,
+    Query(q): Query<MaxQuery>,
+) -> Result<Html<String>, AppError> {
+    let (tr, nav) = (Tr(lang), q.nav(state.settings.default_max));
+    let t = table_view(&state, tr, nav).await?;
+    render(&IndexTemplate { tr, page: "table", max_param: t.max_param.clone(), nav, t })
+}
+
+async fn nodes_table(
+    State(state): State<AppState>,
+    Extension(lang): Extension<Lang>,
+    Query(q): Query<MaxQuery>,
+) -> Result<Html<String>, AppError> {
+    let (tr, nav) = (Tr(lang), q.nav(state.settings.default_max));
+    render(&NodesTableTemplate { tr, t: table_view(&state, tr, nav).await? })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MaxQuery, fmt_utc, host_allowed};
+    use std::time::Duration;
+
+    #[test]
+    fn fmt_utc_writes_minutes_in_utc() {
+        assert_eq!(fmt_utc(1_794_327_659), "2026-11-10 16:20 UTC");
+        assert_eq!(fmt_utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(fmt_utc(253_402_300_799), "9999-12-31 23:59 UTC");
+        assert_eq!(fmt_utc(253_402_300_800), "");
+        assert_eq!(fmt_utc(-62_167_219_201), "");
+        assert_eq!(fmt_utc(i64::MAX), "");
+    }
+
+    #[test]
+    fn view_preferences_survive_in_the_links() {
+        let q = |max: Option<&str>, refresh: Option<&str>| {
+            MaxQuery { max: max.map(String::from), refresh: refresh.map(String::from) }.nav(Duration::from_secs(7200))
+        };
+        let plain = q(None, None);
+        assert_eq!((plain.qs(), plain.flags()), ("max=2h".to_string(), String::new()));
+        assert_eq!(plain.qs_toggle_refresh(), "max=2h&refresh=off");
+        let paused = q(Some("30m"), Some("off"));
+        assert_eq!(paused.qs(), "max=30m&refresh=off");
+        assert_eq!(paused.flags(), "&refresh=off");
+        assert_eq!(paused.qs_toggle_refresh(), "max=30m");
+        // Anything else keeps the defaults.
+        let odd = q(Some("nonsense"), Some("on"));
+        assert_eq!(odd.qs(), "max=2h");
+    }
+
+    #[test]
+    fn host_matching_ignores_case_and_nothing_else() {
+        let allowed = crate::config::allowed_hosts(&crate::config::DEFAULT_BIND, &["zt.example".into()]);
+        assert!(host_allowed(&allowed, "127.0.0.1:8080"));
+        assert!(host_allowed(&allowed, "LOCALHOST:8080"));
+        assert!(host_allowed(&allowed, "[::1]:8080"));
+        assert!(host_allowed(&allowed, "ZT.example"));
+        assert!(!host_allowed(&allowed, "127.0.0.1"), "the port is part of the host");
+        assert!(!host_allowed(&allowed, "127.0.0.1:8081"));
+        assert!(!host_allowed(&allowed, "evil.example"));
+        assert!(!host_allowed(&allowed, "localhost.:8080"));
+        assert!(!host_allowed(&allowed, ""));
+    }
+}

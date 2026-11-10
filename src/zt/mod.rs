@@ -31,7 +31,7 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// Stable code to store and translate when displaying it.
+    /// Stable code to store and translate when displaying it (see `Tr::poll_error`).
     pub fn code(&self) -> String {
         match self {
             ClientError::Guard(_) => "guard".into(),

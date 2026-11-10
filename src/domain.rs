@@ -29,6 +29,71 @@ pub fn parse_duration(s: &str) -> Option<Duration> {
     (1..=365 * 86_400).contains(&secs).then(|| Duration::from_secs(secs))
 }
 
+/// Inverse of `parse_duration`, to repeat the threshold in links and forms.
+pub fn format_duration_param(d: Duration) -> String {
+    let s = d.as_secs();
+    if s.is_multiple_of(86_400) {
+        format!("{}d", s / 86_400)
+    } else if s.is_multiple_of(3600) {
+        format!("{}h", s / 3600)
+    } else if s.is_multiple_of(60) {
+        format!("{}m", s / 60)
+    } else {
+        format!("{s}s")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// Seen within the threshold.
+    Within,
+    /// Seen longer ago than the threshold and at most three times it.
+    Stale,
+    /// Seen longer ago than three times the threshold.
+    Old,
+    /// No data.
+    Unknown,
+}
+
+/// How far in the future a "last seen" time may be and still count as now: clocks drift a little. A time
+/// beyond this margin comes from a wrong clock and is treated as unknown.
+pub const MAX_CLOCK_SKEW_SECS: i64 = 300;
+
+/// The "last seen" time when it is plausible at `now`: `None` when there is none or when it is more than
+/// [`MAX_CLOCK_SKEW_SECS`] in the future.
+pub fn plausible_seen(seen: Option<i64>, now: i64) -> Option<i64> {
+    seen.filter(|t| t.saturating_sub(now) <= MAX_CLOCK_SKEW_SECS)
+}
+
+impl Freshness {
+    /// Category of a "last seen" time. A time slightly in the future (within [`MAX_CLOCK_SKEW_SECS`]) counts as
+    /// now; one further ahead is [`Freshness::Unknown`].
+    pub fn of(seen: Option<i64>, now: i64, max_secs: i64) -> Self {
+        match plausible_seen(seen, now) {
+            None => Freshness::Unknown,
+            Some(t) => {
+                let age = now.saturating_sub(t).max(0);
+                if age <= max_secs {
+                    Freshness::Within
+                } else if age <= max_secs.saturating_mul(3) {
+                    Freshness::Stale
+                } else {
+                    Freshness::Old
+                }
+            }
+        }
+    }
+
+    pub fn css(self) -> &'static str {
+        match self {
+            Freshness::Within => "within",
+            Freshness::Stale => "stale",
+            Freshness::Old => "old",
+            Freshness::Unknown => "unknown",
+        }
+    }
+}
+
 /// Node row as shown by the interface.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeRow {
@@ -48,6 +113,10 @@ impl NodeRow {
     pub fn display_name(&self) -> &str {
         if self.name.trim().is_empty() { &self.device_id } else { &self.name }
     }
+
+    pub fn ips(&self) -> Vec<&str> {
+        self.ipv4.iter().chain(&self.ipv6).map(String::as_str).collect()
+    }
 }
 
 #[cfg(test)]
@@ -63,6 +132,33 @@ mod tests {
         for bad in ["", "h", "-1h", "0", "2x", "1.5h", "99999d", "２h"] {
             assert_eq!(parse_duration(bad), None, "{bad}");
         }
+        assert_eq!(format_duration_param(Duration::from_secs(7200)), "2h");
+        assert_eq!(format_duration_param(Duration::from_secs(90)), "90s");
+        assert_eq!(format_duration_param(Duration::from_secs(86_400)), "1d");
+    }
+
+    #[test]
+    fn freshness_classes() {
+        let now = 100_000;
+        assert_eq!(Freshness::of(None, now, 3600), Freshness::Unknown);
+        assert_eq!(Freshness::of(Some(now - 3600), now, 3600), Freshness::Within);
+        assert_eq!(Freshness::of(Some(now - 3601), now, 3600), Freshness::Stale);
+        assert_eq!(Freshness::of(Some(now - 10_800), now, 3600), Freshness::Stale);
+        assert_eq!(Freshness::of(Some(now - 10_801), now, 3600), Freshness::Old);
+        assert_eq!(Freshness::of(Some(now + 50), now, 3600), Freshness::Within);
+    }
+
+    #[test]
+    fn times_in_the_future_beyond_the_skew_are_unknown() {
+        let now = 100_000;
+        assert_eq!(Freshness::of(Some(now + MAX_CLOCK_SKEW_SECS), now, 3600), Freshness::Within, "small skew counts as now");
+        assert_eq!(Freshness::of(Some(now + MAX_CLOCK_SKEW_SECS + 1), now, 3600), Freshness::Unknown);
+        assert_eq!(Freshness::of(Some(now + 3 * 365 * 86_400), now, 3600), Freshness::Unknown, "years ahead");
+        assert_eq!(Freshness::of(Some(i64::MAX), now, 3600), Freshness::Unknown);
+        assert_eq!(Freshness::of(Some(i64::MIN), now, 3600), Freshness::Old);
+        assert_eq!(plausible_seen(Some(now + 10), now), Some(now + 10));
+        assert_eq!(plausible_seen(Some(now + 301), now), None);
+        assert_eq!(plausible_seen(None, now), None);
     }
 
     #[test]

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ tr.page_nodes() }}{% endblock %}
+{% block content %}
+<h1>{{ tr.h1_nodes() }}</h1>
+<form method="get" action="/" class="threshold">
+<label>{{ tr.threshold_label() }} <input name="max" value="{{ max_param }}" pattern="[0-9]+[smhd]?" title="{{ tr.threshold_hint() }}" aria-describedby="max-hint"></label>
+<span id="max-hint" class="note">{{ tr.threshold_hint() }}</span>
+{% if !nav.refresh_on %}<input type="hidden" name="refresh" value="off">{% endif %}
+<button type="submit">{{ tr.apply() }}</button>
+<span>{{ tr.shortcuts() }} <a href="/?max=30m{{ nav.flags() }}">30m</a> · <a href="/?max=2h{{ nav.flags() }}">2h</a> · <a href="/?max=1d{{ nav.flags() }}">1d</a></span>
+</form>
+<p class="status">{% if nav.refresh_on %}{{ tr.refresh_running() }} <a href="/?{{ nav.qs_toggle_refresh() }}&amp;lang={{ tr.code() }}">{{ tr.pause_refresh() }}</a>{% else %}{{ tr.refresh_paused() }} <a href="/?{{ nav.qs_toggle_refresh() }}&amp;lang={{ tr.code() }}">{{ tr.resume_refresh() }}</a>{% endif %}</p>
+<div id="nodes"{% if nav.refresh_on %} hx-get="/nodes?{{ nav.qs() }}" hx-trigger="every 30s" hx-swap="innerHTML"{% endif %}>
+{% include "nodes_table.html" %}
+</div>
+<p class="note">{{ tr.note_seen_pre() }} <code>lastSeenTime</code>{{ tr.note_seen_post() }}</p>
+{% endblock %}

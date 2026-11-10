@@ -10,6 +10,11 @@ use crate::{
     zt::central::Member,
 };
 use anyhow::Result;
+use std::time::Duration;
+
+pub fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
 
 /// Longest node name stored, in characters. Longer ones are cut.
 pub const MAX_NAME_CHARS: usize = 256;
@@ -103,10 +108,25 @@ pub struct PollState {
 }
 
 impl PollState {
-    /// The last query was successful.
+    /// The last query was successful. It does not look at how long ago that was: use [`PollState::healthy_at`]
+    /// to also require that the poller is still running.
     pub fn healthy(&self) -> bool {
         self.last_error.is_none() && self.last_ok_at.is_some()
     }
+
+    /// The last query was successful and the poller, which runs every `interval`, is still trying: its last
+    /// attempt is at most [`stale_after`] seconds old at `now`. A poller that stopped querying is not healthy,
+    /// whatever its last result was.
+    pub fn healthy_at(&self, now: i64, interval: Duration) -> bool {
+        self.healthy() && now.saturating_sub(self.last_attempt_at) <= stale_after(interval)
+    }
+}
+
+/// Age in seconds of the last attempt after which a poller that runs every `interval` counts as stopped:
+/// three intervals, and at least one interval plus a minute (room for slow queries and timeouts).
+pub fn stale_after(interval: Duration) -> i64 {
+    let secs = i64::try_from(interval.as_secs()).unwrap_or(i64::MAX);
+    secs.saturating_mul(3).max(secs.saturating_add(60))
 }
 
 pub async fn poll_state(db: &Db, source: &'static str) -> Result<Option<PollState>> {
@@ -246,5 +266,22 @@ mod tests {
         let s = poll_state(&db, "central").await.unwrap().unwrap();
         assert!(!s.healthy());
         assert_eq!(s.last_ok_at, Some(10));
+    }
+
+    #[test]
+    fn a_poller_that_stopped_trying_is_not_healthy() {
+        let every = Duration::from_secs(60);
+        assert_eq!(stale_after(every), 180);
+        assert_eq!(stale_after(Duration::from_secs(10)), 70, "at least one interval plus a minute");
+        assert_eq!(stale_after(Duration::from_secs(u64::MAX)), i64::MAX);
+        let ok = PollState { last_attempt_at: 1000, last_ok_at: Some(1000), last_error: None };
+        assert!(ok.healthy_at(1000, every));
+        assert!(ok.healthy_at(1180, every));
+        assert!(!ok.healthy_at(1181, every), "the last attempt is too old");
+        assert!(ok.healthy(), "healthy() alone ignores the age");
+        let failed = PollState { last_error: Some("connect".into()), ..ok.clone() };
+        assert!(!failed.healthy_at(1000, every));
+        let never_ok = PollState { last_ok_at: None, ..ok };
+        assert!(!never_ok.healthy_at(1000, every));
     }
 }

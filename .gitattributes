@@ -1,2 +1,5 @@
 # Keep LF line endings everywhere: templates, fixtures and tests compare exact text.
 * text=auto eol=lf
+
+# Vendored third-party file.
+assets/htmx.min.js linguist-vendored -diff
