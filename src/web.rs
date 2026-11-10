@@ -253,6 +253,7 @@ pub struct NodeView {
     pub fresh_css: &'static str,
     pub fresh_label: &'static str,
     pub fresh_symbol: &'static str,
+    pub local_text: String,
 }
 
 pub struct TableView {
@@ -290,7 +291,30 @@ pub fn fmt_utc(ts: i64) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64) -> NodeView {
+/// What the data of the local zerotier-one is worth in this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalData {
+    /// The last local query succeeded.
+    Fresh,
+    /// Never queried, or the last query failed: older values are not shown.
+    Unavailable,
+    /// The local poller does not run in this process (`ZTAW_LOCAL_ENABLED=false`); data persisted by an
+    /// earlier run is not shown either.
+    Disabled,
+}
+
+impl LocalData {
+    /// Text of a "seen by this node" value.
+    pub fn seen_text(self, tr: Tr, seen: Option<i64>, now: i64) -> String {
+        match self {
+            LocalData::Fresh => tr.ago_text(seen, now),
+            LocalData::Unavailable => tr.na().into(),
+            LocalData::Disabled => tr.local_disabled().into(),
+        }
+    }
+}
+
+pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64, local: LocalData) -> NodeView {
     let fresh = Freshness::of(n.last_seen_time, now, max_secs);
     NodeView {
         id: n.device_id.clone(),
@@ -306,14 +330,16 @@ pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64) -> NodeVie
         fresh_css: fresh.css(),
         fresh_label: tr.freshness(fresh),
         fresh_symbol: symbol(fresh),
+        local_text: local.seen_text(tr, n.local_seen, now),
     }
 }
 
-/// State of the poller, as one line of text for every page that shows polled data.
+/// State of both pollers, as one line of text for every page that shows polled data.
 pub struct PollStatus {
     pub text: String,
     /// A poller failed or stopped: the data on the page may be out of date, so the line is shown as an error.
     pub warn: bool,
+    pub local: LocalData,
 }
 
 impl PollStatus {
@@ -332,8 +358,21 @@ pub(crate) async fn poll_status(state: &AppState, tr: Tr, now: i64) -> anyhow::R
         Some(s) if s.healthy_at(now, central_interval) => (tr.st_ok(&tr.ago_text(s.last_ok_at, now)), false),
         Some(s) => (tr.st_failed(&tr.poll_error(&s.last_error.unwrap_or_default()), &tr.ago_text(s.last_ok_at, now)), true),
     };
-    let text = format!("{}: {central}.", tr.label_central());
-    Ok(PollStatus { text, warn: central_warn })
+    let (local_text, local, local_warn) = if !state.settings.local_enabled {
+        (tr.st_local_disabled().to_string(), LocalData::Disabled, false)
+    } else {
+        let local_interval = state.settings.local_interval;
+        match repo::poll_state(&state.db, crate::poller::SOURCE_LOCAL).await? {
+            None => (tr.st_local_none().to_string(), LocalData::Unavailable, false),
+            Some(s) if stalled(&s, local_interval) => {
+                (tr.st_stalled(&tr.ago_text(Some(s.last_attempt_at), now)), LocalData::Unavailable, true)
+            }
+            Some(s) if s.healthy_at(now, local_interval) => (tr.st_ok(&tr.ago_text(s.last_ok_at, now)), LocalData::Fresh, false),
+            Some(s) => (tr.st_local_err(&tr.poll_error(&s.last_error.unwrap_or_default())), LocalData::Unavailable, true),
+        }
+    };
+    let text = format!("{}: {central}. {}: {local_text}.", tr.label_central(), tr.label_local());
+    Ok(PollStatus { text, warn: central_warn || local_warn, local })
 }
 
 pub async fn table_view(state: &AppState, tr: Tr, nav: Nav) -> anyhow::Result<TableView> {
@@ -341,7 +380,12 @@ pub async fn table_view(state: &AppState, tr: Tr, nav: Nav) -> anyhow::Result<Ta
     let poll = poll_status(state, tr, now).await?;
     let max_secs = nav.max.as_secs() as i64;
     let nodes = repo::list_nodes(&state.db).await?;
-    Ok(TableView { nav, nodes: nodes.iter().map(|n| node_view(tr, n, now, max_secs)).collect(), max_param: nav.max_param(), poll })
+    Ok(TableView {
+        nav,
+        nodes: nodes.iter().map(|n| node_view(tr, n, now, max_secs, poll.local)).collect(),
+        max_param: nav.max_param(),
+        poll,
+    })
 }
 
 #[derive(Template)]

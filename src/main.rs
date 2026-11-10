@@ -16,7 +16,7 @@ use zt_activity_watcher::{
     poller::{self, Pollers},
     state::{AppState, Settings},
     web,
-    zt::central::CentralClient,
+    zt::{central::CentralClient, local::LocalClient},
 };
 
 /// How long the web server and the pollers get to finish once the shutdown starts, then the database to close,
@@ -49,13 +49,24 @@ async fn run() -> Result<()> {
     let stop = pollers.stop_signal();
     pollers.spawn(poller::SOURCE_CENTRAL, poller::run_central(db.clone(), central, cfg.network_id.clone(), cfg.central_interval, stop));
 
+    if cfg.local.enabled {
+        tracing::info!(token_source = %cfg.local.auth.source(), "local zerotier-one polling enabled");
+        let local = LocalClient::new(&cfg.local.url)?;
+        let stop = pollers.stop_signal();
+        pollers.spawn(poller::SOURCE_LOCAL, poller::run_local(db.clone(), local, cfg.local.auth.clone(), cfg.local_interval, stop));
+    } else {
+        tracing::info!("local zerotier-one polling disabled (ZTAW_LOCAL_ENABLED=false)");
+    }
+
     let state = AppState {
         db,
         settings: Arc::new(Settings {
             default_max: cfg.default_max,
             default_lang: cfg.lang,
             allowed_hosts: cfg.allowed_hosts.clone(),
+            local_enabled: cfg.local.enabled,
             central_interval: cfg.central_interval,
+            local_interval: cfg.local_interval,
         }),
     };
     let app = web::router(state);

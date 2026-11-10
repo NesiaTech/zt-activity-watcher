@@ -12,6 +12,32 @@ use std::{
 };
 
 #[derive(Debug, Clone)]
+pub enum LocalAuth {
+    /// Token in an environment variable.
+    Env(Secret),
+    /// Path to `authtoken.secret`; read at runtime on every query.
+    File(PathBuf),
+}
+
+impl LocalAuth {
+    /// Where the local token comes from, for the log: the name of the variable or the path of the file, never
+    /// the token itself.
+    pub fn source(&self) -> String {
+        match self {
+            LocalAuth::Env(_) => "ZTAW_LOCAL_AUTHTOKEN".to_string(),
+            LocalAuth::File(path) => path.display().to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalConfig {
+    pub enabled: bool,
+    pub url: String,
+    pub auth: LocalAuth,
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub central_token: Secret,
     /// Optional: the app only reads the members of `network_id`, which needs no organization. Validated when set.
@@ -19,7 +45,9 @@ pub struct Config {
     pub network_id: String,
     pub central_url: String,
     pub central_interval: Duration,
+    pub local_interval: Duration,
     pub default_max: Duration,
+    pub local: LocalConfig,
     pub bind: SocketAddr,
     pub db_path: PathBuf,
     /// Interface language when the browser does not indicate any.
@@ -30,6 +58,9 @@ pub struct Config {
 
 /// Default base URL of the ZeroTier Central API.
 pub const DEFAULT_CENTRAL_URL: &str = "https://central.zerotier.com";
+
+/// Default base URL of the local zerotier-one service.
+pub const DEFAULT_LOCAL_URL: &str = "http://127.0.0.1:9993";
 
 /// Default listen address.
 pub const DEFAULT_BIND: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080));
@@ -65,6 +96,17 @@ fn parse_allowed_hosts(value: &str) -> Result<Vec<String>> {
     Ok(hosts)
 }
 
+/// Default path of `authtoken.secret` according to the ZeroTier documentation.
+pub fn default_authtoken_path() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/ZeroTier/One/authtoken.secret")
+    } else if cfg!(windows) {
+        PathBuf::from(r"C:\ProgramData\ZeroTier\One\authtoken.secret")
+    } else {
+        PathBuf::from("/var/lib/zerotier-one/authtoken.secret")
+    }
+}
+
 /// File name of the database inside the data directory.
 pub const DB_FILE: &str = "zt-activity-watcher.sqlite";
 
@@ -97,6 +139,19 @@ impl Config {
             }
         }
 
+        let auth = if let Some(t) = get("ZTAW_LOCAL_AUTHTOKEN") {
+            LocalAuth::Env(Secret::new(t.trim().to_string()))
+        } else if let Some(p) = get("ZTAW_LOCAL_AUTHTOKEN_FILE") {
+            LocalAuth::File(PathBuf::from(p))
+        } else {
+            LocalAuth::File(default_authtoken_path())
+        };
+        let enabled = match get("ZTAW_LOCAL_ENABLED").as_deref() {
+            None | Some("1") | Some("true") | Some("yes") => true,
+            Some("0") | Some("false") | Some("no") => false,
+            Some(_) => bail!("ZTAW_LOCAL_ENABLED must be true or false"),
+        };
+
         let bind: SocketAddr = match get("ZTAW_BIND") {
             Some(v) => v.parse().with_context(|| "ZTAW_BIND must look like IP:port, for example 127.0.0.1:8080")?,
             None => DEFAULT_BIND,
@@ -120,6 +175,11 @@ impl Config {
                 "ZTAW_CENTRAL_URL must be an https URL with no path, query, fragment or credentials, such as {DEFAULT_CENTRAL_URL} ({e})"
             )
         })?;
+        // The local token is sent to this address: it must not leave the machine.
+        let local_url = get("ZTAW_LOCAL_URL").unwrap_or_else(|| DEFAULT_LOCAL_URL.into());
+        let local_url = zt::local_base(&local_url).map(|u| u.as_str().trim_end_matches('/').to_string()).map_err(|e| {
+            anyhow!("ZTAW_LOCAL_URL must point to this machine (127.0.0.1, ::1 or localhost), such as {DEFAULT_LOCAL_URL} ({e})")
+        })?;
 
         Ok(Config {
             central_token,
@@ -127,7 +187,9 @@ impl Config {
             network_id,
             central_url,
             central_interval: dur("ZTAW_POLL_CENTRAL_INTERVAL", "60s")?,
+            local_interval: dur("ZTAW_POLL_LOCAL_INTERVAL", "30s")?,
             default_max: dur("ZTAW_SEEN_THRESHOLD", "2h")?,
+            local: LocalConfig { enabled, url: local_url, auth },
             bind,
             db_path: data_dir.join(DB_FILE),
             lang,
@@ -158,6 +220,7 @@ mod tests {
         let c = Config::from_lookup(lookup(&[]), PathBuf::from("/tmp/d")).unwrap();
         assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
         assert_eq!(c.default_max, Duration::from_secs(7200));
+        assert!(c.local.enabled);
         assert_eq!(c.db_path, PathBuf::from("/tmp/d/zt-activity-watcher.sqlite"));
     }
 
@@ -169,6 +232,16 @@ mod tests {
         assert_eq!(c(&[("LANG", "es_ES.UTF-8"), ("ZTAW_LANG", "en")]).unwrap().lang, Lang::En, "ZTAW_LANG wins");
         assert_eq!(c(&[("LANG", "fr_FR.UTF-8")]).unwrap().lang, Lang::En);
         assert!(c(&[("ZTAW_LANG", "fr")]).is_err());
+    }
+
+    #[test]
+    fn the_local_token_source_names_the_variable_or_the_file_but_never_the_token() {
+        let c = |extra: &[(&str, &str)]| Config::from_lookup(lookup(extra), PathBuf::new()).unwrap().local.auth.source();
+        let from_env = c(&[("ZTAW_LOCAL_AUTHTOKEN", "fake-local-token-value"), ("ZTAW_LOCAL_AUTHTOKEN_FILE", "/elsewhere/token")]);
+        assert_eq!(from_env, "ZTAW_LOCAL_AUTHTOKEN");
+        assert!(!from_env.contains("fake-local-token-value"));
+        assert_eq!(c(&[("ZTAW_LOCAL_AUTHTOKEN_FILE", "/elsewhere/token")]), "/elsewhere/token");
+        assert_eq!(c(&[]), default_authtoken_path().display().to_string());
     }
 
     #[test]
@@ -236,6 +309,18 @@ mod tests {
         {
             let err = c(bad).unwrap_err().to_string();
             assert!(err.contains("ZTAW_CENTRAL_URL"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn local_url_must_be_loopback() {
+        let c = |url: &str| Config::from_lookup(lookup(&[("ZTAW_LOCAL_URL", url)]), PathBuf::new());
+        assert_eq!(Config::from_lookup(lookup(&[]), PathBuf::new()).unwrap().local.url, "http://127.0.0.1:9993");
+        assert_eq!(c("http://[::1]:9993/").unwrap().local.url, "http://[::1]:9993");
+        assert_eq!(c("http://localhost:9993").unwrap().local.url, "http://localhost:9993");
+        for bad in ["http://192.0.2.7:9993", "http://zt.example:9993", "http://127.0.0.1:9993/status"] {
+            let err = c(bad).unwrap_err().to_string();
+            assert!(err.contains("ZTAW_LOCAL_URL"), "{bad}: {err}");
         }
     }
 

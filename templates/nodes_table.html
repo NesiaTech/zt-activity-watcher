@@ -3,7 +3,7 @@
 <table>
 <caption class="sr">{{ tr.caption_nodes() }}</caption>
 <thead>
-<tr><th scope="col">{{ tr.col_name() }}</th><th scope="col">{{ tr.col_id() }}</th><th scope="col">{{ tr.col_ips() }}</th><th scope="col">{{ tr.col_status() }}</th><th scope="col">{{ tr.col_version() }}</th><th scope="col">{{ tr.col_seen() }}</th></tr>
+<tr><th scope="col">{{ tr.col_name() }}</th><th scope="col">{{ tr.col_id() }}</th><th scope="col">{{ tr.col_ips() }}</th><th scope="col">{{ tr.col_status() }}</th><th scope="col">{{ tr.col_version() }}</th><th scope="col">{{ tr.col_seen() }}</th><th scope="col">{{ tr.col_local() }}</th></tr>
 </thead>
 <tbody>
 {% for n in t.nodes %}
@@ -14,9 +14,10 @@
 <td><span class="pill {{ n.status_css }}">{{ n.status }}</span></td>
 <td>{{ n.agent }}</td>
 <td class="seen {{ n.fresh_css }}" title="{{ n.fresh_label }}{% if !n.seen_title.is_empty() %} · {{ n.seen_title }}{% endif %}"><span class="sym" aria-hidden="true">{{ n.fresh_symbol }}</span><span class="sr">{{ n.fresh_label }}: </span>{{ n.seen_text }}</td>
+<td>{{ n.local_text }}</td>
 </tr>
 {% else %}
-<tr><td colspan="6">{{ tr.no_nodes_yet() }}</td></tr>
+<tr><td colspan="7">{{ tr.no_nodes_yet() }}</td></tr>
 {% endfor %}
 </tbody>
 </table>

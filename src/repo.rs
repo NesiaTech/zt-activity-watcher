@@ -80,6 +80,30 @@ pub async fn upsert_members(db: &Db, members: Vec<Member>, now: i64) -> Result<(
     Ok(())
 }
 
+/// Replaces the local zerotier-one data with that of the last successful query.
+pub async fn replace_local_seen(db: &Db, seen: Vec<(String, Option<i64>)>, now: i64) -> Result<()> {
+    in_transaction(db, move |tx| write_local_seen(tx, seen, now)).await
+}
+
+async fn in_transaction(db: &Db, f: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<()> + Send + 'static) -> Result<()> {
+    db.call(move |conn| {
+        let tx = conn.transaction()?;
+        f(&tx)?;
+        tx.commit()
+    })
+    .await?;
+    Ok(())
+}
+
+fn write_local_seen(tx: &rusqlite::Transaction<'_>, seen: Vec<(String, Option<i64>)>, now: i64) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM local_seen", [])?;
+    let mut st = tx.prepare("INSERT OR REPLACE INTO local_seen (device_id, last_seen, updated_at) VALUES (?1, ?2, ?3)")?;
+    for (id, ts) in seen {
+        st.execute(params![id.to_ascii_lowercase(), ts, now])?;
+    }
+    Ok(())
+}
+
 pub async fn record_poll(db: &Db, source: &'static str, now: i64, result: Result<(), String>) -> Result<()> {
     db.call(move |conn| {
         match result {
@@ -145,8 +169,8 @@ fn json_list(s: String) -> Vec<String> {
 }
 
 const NODE_SELECT: &str = "SELECT n.device_id, n.name, n.status, n.ipv4, n.ipv6, n.agent_version, n.os, n.arch,
-        n.last_seen_time, n.last_seen_ip, n.present
- FROM nodes n";
+        n.last_seen_time, n.last_seen_ip, l.last_seen, n.present
+ FROM nodes n LEFT JOIN local_seen l ON l.device_id = n.device_id";
 
 fn map_node(r: &rusqlite::Row<'_>) -> rusqlite::Result<(NodeRow, bool)> {
     Ok((
@@ -161,8 +185,9 @@ fn map_node(r: &rusqlite::Row<'_>) -> rusqlite::Result<(NodeRow, bool)> {
             arch: r.get(7)?,
             last_seen_time: r.get(8)?,
             last_seen_ip: r.get(9)?,
+            local_seen: r.get(10)?,
         },
-        r.get::<_, i64>(10)? == 1,
+        r.get::<_, i64>(11)? == 1,
     ))
 }
 

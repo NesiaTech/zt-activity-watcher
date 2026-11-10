@@ -122,11 +122,16 @@ async fn a_poller_that_stopped_is_shown_as_stalled() {
     let db = db::open_memory().await.unwrap();
     let now = repo::now();
     repo::upsert_members(&db, serde_json::from_str(FIXTURE).unwrap(), now).await.unwrap();
-    // The last attempt succeeded, an hour ago: far more than three intervals (60 s).
+    // Both last attempts succeeded, an hour ago: far more than three intervals (60 s and 30 s).
     repo::record_poll(&db, "central", now - 3600, Ok(())).await.unwrap();
+    repo::record_poll(&db, "local", now - 3600, Ok(())).await.unwrap();
     let app = web::router(AppState { db: db.clone(), settings: Arc::new(Settings::default()) });
     let (_, en) = get(&app, "/nodes").await;
-    assert!(en.contains("Central: stalled: last query 1 h ago."), "{en}");
+    assert!(
+        en.contains("Central: stalled: last query 1 h ago.") && en.contains("Local zerotier-one: stalled: last query 1 h ago."),
+        "{en}"
+    );
+    assert!(en.contains("<td>n/a</td>"), "old local values are not shown");
     // A recent attempt is healthy again.
     repo::record_poll(&db, "central", now, Ok(())).await.unwrap();
     let (_, en) = get(&app, "/nodes").await;
@@ -175,9 +180,10 @@ async fn a_failed_or_stalled_poller_is_shown_as_an_error_on_every_page() {
     let now = repo::now();
     repo::upsert_members(&db, serde_json::from_str(FIXTURE).unwrap(), now).await.unwrap();
     repo::record_poll(&db, "central", now, Ok(())).await.unwrap();
+    repo::record_poll(&db, "local", now, Ok(())).await.unwrap();
     let app = web::router(AppState { db: db.clone(), settings: Arc::new(Settings::default()) });
     let pages = ["/", "/nodes"];
-    let healthy = r#"<p class="status">Central: last successful query just now.</p>"#;
+    let healthy = r#"<p class="status">Central: last successful query just now. Local zerotier-one: last successful query just now.</p>"#;
     for uri in pages {
         assert!(get(&app, uri).await.1.contains(healthy), "{uri}");
     }
@@ -191,6 +197,18 @@ async fn a_failed_or_stalled_poller_is_shown_as_an_error_on_every_page() {
         );
         let es = get(&app, &format!("{uri}?lang=es")).await.1;
         assert!(es.contains(r#"<p class="status error">Central: última consulta fallida (respuesta con estado 503)"#), "{uri}");
+    }
+    // The local poller stopped an hour ago while Central is healthy again.
+    repo::record_poll(&db, "central", now, Ok(())).await.unwrap();
+    repo::record_poll(&db, "local", now - 3600, Ok(())).await.unwrap();
+    for uri in pages {
+        let html = get(&app, &format!("{uri}?lang=en")).await.1;
+        assert!(
+            html.contains(
+                r#"<p class="status error">Central: last successful query just now. Local zerotier-one: stalled: last query 1 h ago.</p>"#
+            ),
+            "{uri}"
+        );
     }
     // The error style is the one of the other errors of the app.
     let (_, css) = get(&app, "/static/app.css").await;

@@ -107,6 +107,8 @@ pub struct NodeRow {
     pub arch: Option<String>,
     pub last_seen_time: Option<i64>,
     pub last_seen_ip: Option<String>,
+    /// Last packet seen by the local zerotier-one (None if there is no data or no service).
+    pub local_seen: Option<i64>,
 }
 
 impl NodeRow {

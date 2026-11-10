@@ -100,6 +100,7 @@ strings! {
     nav_table: "Tabla", "Table";
     language: "Idioma", "Language";
     page_nodes: "Nodos", "Nodes";
+    na: "n/d", "n/a";
     no_data: "sin dato", "no data";
     no_name: "sin nombre", "unnamed";
     // Table
@@ -112,6 +113,7 @@ strings! {
     note_seen_post: ": la última vez que un controlador de ZeroTier vio al nodo. No significa que esté conectado ahora. Verde, ámbar y rojo indican dentro del umbral, hasta el triple y más allá.",
         ": the last time a ZeroTier controller saw the node. It does not mean the node is connected right now. Green, amber and red mean within the threshold, up to three times it, and beyond.";
     label_central: "Central", "Central";
+    label_local: "zerotier-one local", "Local zerotier-one";
     refresh_running: "La tabla se actualiza sola cada 30 s.", "The table updates itself every 30 s.";
     refresh_paused: "Actualización automática en pausa.", "Automatic updates are paused.";
     pause_refresh: "Pausar la actualización automática", "Pause automatic updates";
@@ -123,6 +125,7 @@ strings! {
     col_status: "Autorización", "Authorization";
     col_version: "Versión", "Version";
     col_seen: "Visto por última vez (controlador)", "Last seen (controller)";
+    col_local: "Visto por este nodo", "Seen by this node";
     no_nodes_yet: "Aún no hay nodos. Esperando la primera consulta a Central.", "No nodes yet. Waiting for the first query to Central.";
     // Authorization state
     status_authorized: "autorizado", "authorized";
@@ -131,6 +134,9 @@ strings! {
     status_unknown: "desconocido", "unknown";
     // Query state
     st_never: "aún sin consultar", "not queried yet";
+    st_local_none: "no disponible (n/d)", "unavailable (n/a)";
+    st_local_disabled: "desactivado en esta ejecución (ZTAW_LOCAL_ENABLED=false)", "disabled in this run (ZTAW_LOCAL_ENABLED=false)";
+    local_disabled: "desactivado", "disabled";
     flash_error: "No se pudo completar la operación.", "The operation could not be completed.";
     flash_offline: "No se pudo contactar con el servidor.", "Could not reach the server.";
     nodes_region: "Tabla de nodos (se desplaza en horizontal si no cabe)", "Table of nodes (scrolls sideways if it does not fit)";
@@ -232,6 +238,13 @@ impl Tr {
         }
     }
 
+    pub fn st_local_err(self, err: &str) -> String {
+        match self.0 {
+            Lang::Es => format!("no disponible: {err}"),
+            Lang::En => format!("unavailable: {err}"),
+        }
+    }
+
     /// Translates the error code stored by the pollers. An unknown code is shown as is.
     pub fn poll_error(self, code: &str) -> String {
         let es = self.0 == Lang::Es;
@@ -243,11 +256,38 @@ impl Tr {
             "guard" => if es { "petición rechazada por el cliente de solo lectura" } else { "request rejected by the read-only client" }
                 .to_string(),
             "db" => if es { "error de base de datos" } else { "database error" }.to_string(),
+            "unauthorized_local" => {
+                if es { "el servicio rechazó el token local" } else { "the service rejected the local token" }.to_string()
+            }
             "too_large" => if es { "respuesta demasiado grande" } else { "response too large" }.to_string(),
             "invalid_url" => if es { "URL base no válida" } else { "invalid base URL" }.to_string(),
+            "token_empty" => if es { "el fichero del token local está vacío" } else { "the local token file is empty" }.to_string(),
+            "token_not_a_file" => if es {
+                "la ruta del token local no es un fichero regular: indica el fichero del token en ZTAW_LOCAL_AUTHTOKEN_FILE"
+            } else {
+                "the local token path is not a regular file: set ZTAW_LOCAL_AUTHTOKEN_FILE to the token file"
+            }
+            .to_string(),
             c => {
                 if let Some(code) = c.strip_prefix("status:") {
                     if es { format!("respuesta con estado {code}") } else { format!("response with status {code}") }
+                } else if let Some(kind) = c.strip_prefix("token_unreadable:") {
+                    // `kind` is the `std::io::ErrorKind` of the read; the two usual ones get a way out.
+                    match kind {
+                        "PermissionDenied" => if es {
+                            "sin permiso para leer el fichero del token local: usa ZTAW_LOCAL_AUTHTOKEN, o ZTAW_LOCAL_ENABLED=false para no consultarlo"
+                        } else {
+                            "no permission to read the local token file: set ZTAW_LOCAL_AUTHTOKEN, or ZTAW_LOCAL_ENABLED=false to stop querying it"
+                        }
+                        .to_string(),
+                        "NotFound" => if es {
+                            "no existe el fichero del token local: ¿está instalado zerotier-one? Su ruta se puede indicar con ZTAW_LOCAL_AUTHTOKEN_FILE"
+                        } else {
+                            "the local token file does not exist: is zerotier-one installed? Its path can be set with ZTAW_LOCAL_AUTHTOKEN_FILE"
+                        }
+                        .to_string(),
+                        _ => if es { format!("no se pudo leer el token local ({kind})") } else { format!("could not read the local token ({kind})") },
+                    }
                 } else {
                     c.to_string()
                 }
@@ -317,10 +357,35 @@ mod tests {
         assert_eq!(es.poll_error("connect"), "no se pudo conectar");
         assert_eq!(en.poll_error("connect"), "could not connect");
         assert_eq!(en.poll_error("status:401"), "response with status 401");
+        assert_eq!(es.poll_error("token_unreadable:IsADirectory"), "no se pudo leer el token local (IsADirectory)");
+        assert_eq!(en.poll_error("token_unreadable:IsADirectory"), "could not read the local token (IsADirectory)");
+        assert_eq!(en.poll_error("unauthorized_local"), "the service rejected the local token");
         assert_eq!(es.poll_error("too_large"), "respuesta demasiado grande");
         assert_eq!(en.poll_error("too_large"), "response too large");
         assert_eq!(es.poll_error("invalid_url"), "URL base no válida");
         assert_eq!(en.poll_error("invalid_url"), "invalid base URL");
         assert_eq!(es.poll_error("some old stored text"), "some old stored text");
+    }
+
+    #[test]
+    fn the_usual_local_token_errors_say_what_to_do() {
+        for lang in SUPPORTED {
+            let tr = Tr(lang);
+            let denied = tr.poll_error("token_unreadable:PermissionDenied");
+            assert!(denied.contains("ZTAW_LOCAL_AUTHTOKEN,") && denied.contains("ZTAW_LOCAL_ENABLED=false"), "{denied}");
+            let missing = tr.poll_error("token_unreadable:NotFound");
+            assert!(missing.contains("zerotier-one") && missing.contains("ZTAW_LOCAL_AUTHTOKEN_FILE"), "{missing}");
+            for text in [&denied, &missing] {
+                assert!(!text.contains("PermissionDenied") && !text.contains("NotFound"), "no Rust error names: {text}");
+            }
+        }
+        for lang in SUPPORTED {
+            let not_a_file = Tr(lang).poll_error("token_not_a_file");
+            assert!(not_a_file.contains("ZTAW_LOCAL_AUTHTOKEN_FILE") && !not_a_file.contains("token_not_a_file"), "{not_a_file}");
+        }
+        assert!(Tr(Lang::Es).poll_error("token_not_a_file").starts_with("la ruta del token local no es un fichero regular"));
+        assert!(Tr(Lang::En).poll_error("token_not_a_file").starts_with("the local token path is not a regular file"));
+        assert!(Tr(Lang::Es).poll_error("token_unreadable:PermissionDenied").starts_with("sin permiso"));
+        assert!(Tr(Lang::En).poll_error("token_unreadable:NotFound").starts_with("the local token file does not exist"));
     }
 }

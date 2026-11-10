@@ -129,7 +129,11 @@ async fn language_selector_marks_the_current_one_and_keeps_the_threshold() {
 
 #[tokio::test]
 async fn english_page_has_no_spanish_leftovers_and_vice_versa() {
-    let (app, _) = setup(Lang::Es).await;
+    let (app, db) = setup(Lang::Es).await;
+    // With local data, to also cover the local column.
+    repo::replace_local_seen(&db, vec![("b2c3d4e5f6".into(), Some(repo::now() - 20))], repo::now()).await.unwrap();
+    repo::record_poll(&db, "local", repo::now(), Ok(())).await.unwrap();
+
     for uri in ["/", "/nodes"] {
         let en = get(&app, uri, &[("accept-language", "en")]).await;
         assert_eq!(en.status, 200, "{uri}");
@@ -143,10 +147,12 @@ async fn english_page_has_no_spanish_leftovers_and_vice_versa() {
 async fn poll_errors_are_translated_when_shown() {
     let (app, db) = setup(Lang::Es).await;
     repo::record_poll(&db, "central", repo::now(), Err("connect".into())).await.unwrap();
+    repo::record_poll(&db, "local", repo::now(), Err("token_unreadable:PermissionDenied".into())).await.unwrap();
     let es = get(&app, "/nodes", &[]).await.body;
-    assert!(es.contains("no se pudo conectar"));
+    assert!(es.contains("no se pudo conectar") && es.contains("sin permiso para leer el fichero del token local"));
     let en = get(&app, "/nodes", &[("accept-language", "en")]).await.body;
-    assert!(en.contains("could not connect"));
+    assert!(en.contains("could not connect") && en.contains("no permission to read the local token file"));
+    assert!(!es.contains("PermissionDenied") && !en.contains("PermissionDenied"), "the Rust error name is not shown");
     // An old stored text that is not a known code is shown as is.
     repo::record_poll(&db, "central", repo::now(), Err("HTTP error: something odd".into())).await.unwrap();
     assert!(get(&app, "/nodes", &[("accept-language", "en")]).await.body.contains("HTTP error: something odd"));

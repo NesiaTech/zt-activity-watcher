@@ -7,7 +7,14 @@
 //! that ends on its own (a panic or a return) means the data on screen would silently stop updating, so the
 //! process treats it as fatal.
 
-use crate::{db::Db, repo, zt::central::CentralClient};
+use crate::{
+    config::LocalAuth,
+    db::Db,
+    domain::is_device_id,
+    repo,
+    secret::Secret,
+    zt::{ClientError, central::CentralClient, local::LocalClient},
+};
 use std::{collections::HashMap, fmt, future::Future, time::Duration};
 use tokio::{
     sync::watch,
@@ -16,6 +23,7 @@ use tokio::{
 };
 
 pub const SOURCE_CENTRAL: &str = "central";
+pub const SOURCE_LOCAL: &str = "local";
 
 /// Saves the outcome of a query as the state the interface shows. If that fails the state on screen goes stale,
 /// so the failure is logged (the query result itself is still returned to the caller).
@@ -63,6 +71,77 @@ fn ticker(every: Duration) -> Interval {
     let mut tick = interval(every);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     tick
+}
+
+/// Reads the local token at runtime. The error never includes its content.
+async fn local_token(auth: &LocalAuth) -> Result<Secret, String> {
+    match auth {
+        LocalAuth::Env(s) => Ok(s.clone()),
+        LocalAuth::File(p) => {
+            // Only a regular file, or a link to one, is read. Opening or reading a FIFO or a device can block
+            // for ever, and that blocked read would hold a thread that the shutdown of the runtime waits for.
+            // `metadata` follows links and does not open the file.
+            match tokio::fs::metadata(p).await {
+                Ok(m) if !m.is_file() => return Err("token_not_a_file".into()),
+                Ok(_) => {}
+                Err(e) => return Err(format!("token_unreadable:{:?}", e.kind())),
+            }
+            match tokio::fs::read_to_string(p).await {
+                Ok(s) if !s.trim().is_empty() => Ok(Secret::new(s.trim().to_string())),
+                Ok(_) => Err("token_empty".into()),
+                Err(e) => Err(format!("token_unreadable:{:?}", e.kind())),
+            }
+        }
+    }
+}
+
+/// One query to the local zerotier-one. Any failure is recorded as state and does not affect the rest of the app.
+pub async fn poll_local_once(db: &Db, client: &LocalClient, auth: &LocalAuth) -> Result<usize, String> {
+    let now = repo::now();
+    let result = async {
+        let token = local_token(auth).await?;
+        client.status(&token).await.map_err(|e| match e {
+            ClientError::Status(401) | ClientError::Status(403) => "unauthorized_local".to_string(),
+            e => e.code(),
+        })?;
+        let peers = client.peers(&token).await.map_err(|e| e.code())?;
+        let seen: Vec<_> = peers.iter().filter(|p| is_device_id(&p.address)).map(|p| (p.address.clone(), p.last_receive_secs())).collect();
+        let n = seen.len();
+        repo::replace_local_seen(db, seen, now).await.map_err(|_| "db".to_string())?;
+        Ok::<usize, String>(n)
+    }
+    .await;
+    record(db, SOURCE_LOCAL, now, &result).await;
+    result
+}
+
+/// Queries the local zerotier-one every `every`, until `stop` fires.
+pub async fn run_local(db: Db, client: LocalClient, auth: LocalAuth, every: Duration, mut stop: Stop) {
+    let mut tick = ticker(every);
+    let mut last_err: Option<String> = None;
+    loop {
+        tokio::select! {
+            biased;
+            _ = stopped(&mut stop) => return,
+            _ = local_round(&db, &client, &auth, &mut tick, &mut last_err) => {}
+        }
+    }
+}
+
+async fn local_round(db: &Db, client: &LocalClient, auth: &LocalAuth, tick: &mut Interval, last_err: &mut Option<String>) {
+    tick.tick().await;
+    match poll_local_once(db, client, auth).await {
+        Ok(n) => {
+            *last_err = None;
+            tracing::info!(peers = n, "local zerotier-one query succeeded");
+        }
+        // Only logged when the error changes, so the log does not fill up if the service does not exist.
+        Err(e) if last_err.as_deref() != Some(&e) => {
+            tracing::warn!(code = %e, "local zerotier-one unavailable (the column will show n/a)");
+            *last_err = Some(e);
+        }
+        Err(_) => {}
+    }
 }
 
 /// Signal that tells the pollers to stop: it fires when the value becomes `true` or the sender is gone.
@@ -135,6 +214,45 @@ impl Pollers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Log lines written while `f` runs on this thread.
+    async fn captured_logs<F: std::future::Future<Output = ()>>(f: F) -> String {
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            f.await;
+        }
+        String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_poller_stops_when_asked_to() {
+        let db = crate::db::open_memory().await.unwrap();
+        let (stop_tx, stop) = watch::channel(false);
+        let client = LocalClient::new("http://127.0.0.1:9").unwrap();
+        let auth = LocalAuth::Env(Secret::new("t".into()));
+        let task = tokio::spawn(run_local(db.clone(), client, auth, Duration::from_secs(3600), stop));
+        // Let it run its first query, then ask it to stop while it waits for the next one.
+        while repo::poll_state(&db, SOURCE_LOCAL).await.unwrap().is_none() {
+            tokio::task::yield_now().await;
+        }
+        stop_tx.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("the poller did not stop").unwrap();
+    }
 
     #[tokio::test]
     async fn the_supervisor_reports_a_poller_that_ends_or_panics() {
@@ -165,5 +283,50 @@ mod tests {
         });
         assert!(!pollers.shutdown(Duration::from_millis(50)).await, "a stuck poller is reported");
         assert!(!finished.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_failure_to_record_the_poll_state_is_logged() {
+        let db = crate::db::open_memory().await.unwrap();
+        db.call(|c| c.execute_batch("DROP TABLE poll_state")).await.unwrap();
+        let client = LocalClient::new("http://127.0.0.1:9").unwrap();
+        let auth = LocalAuth::File("/path/that/does/not/exist/authtoken.secret".into());
+        let logs = captured_logs(async {
+            let err = poll_local_once(&db, &client, &auth).await.unwrap_err();
+            assert_eq!(err, "token_unreadable:NotFound", "the query result is still returned");
+        })
+        .await;
+        assert!(logs.contains("could not record the poll state") && logs.contains("source=\"local\""), "{logs}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_regular_file_is_read_as_the_local_token() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("zt-aw-token-kinds-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (fifo, fifo_link, file, file_link) = (dir.join("fifo"), dir.join("fifo-link"), dir.join("file"), dir.join("file-link"));
+        let made_fifo = std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success());
+        std::os::unix::fs::symlink(&fifo, &fifo_link).unwrap();
+        std::fs::write(&file, "test-token\n").unwrap();
+        std::os::unix::fs::symlink(&file, &file_link).unwrap();
+
+        let mut results = Vec::new();
+        // A FIFO with no writer would block a read for ever, so every case gets a time limit.
+        for path in [&fifo, &fifo_link, &dir, std::path::Path::new("/dev/null"), &file, &file_link] {
+            let auth = LocalAuth::File(path.to_path_buf());
+            let read = match tokio::time::timeout(Duration::from_secs(5), local_token(&auth)).await {
+                Ok(token) => token.map(|t| t.expose().to_string()),
+                Err(_) => Err("blocked".to_string()),
+            };
+            results.push(read);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(made_fifo, "mkfifo failed");
+        let not_a_file = Err("token_not_a_file".to_string());
+        assert_eq!(results[..4], vec![not_a_file; 4], "FIFO, link to it, folder, device");
+        let token = Ok("test-token".to_string());
+        assert_eq!(results[4..], [token.clone(), token], "file and link to it");
     }
 }

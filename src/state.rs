@@ -20,8 +20,11 @@ pub struct Settings {
     pub default_lang: Lang,
     /// Accepted values of the `Host` header (lowercase `host:port`), see `Config::allowed_hosts`.
     pub allowed_hosts: Vec<String>,
-    /// Polling interval of Central, to tell a stalled poller from a healthy one (`ZTAW_CENTRAL_INTERVAL`).
+    /// The local zerotier-one poller runs in this process (`ZTAW_LOCAL_ENABLED`).
+    pub local_enabled: bool,
+    /// Polling intervals, to tell a stalled poller from a healthy one (`ZTAW_CENTRAL_INTERVAL`, `ZTAW_LOCAL_INTERVAL`).
     pub central_interval: Duration,
+    pub local_interval: Duration,
 }
 
 impl Default for Settings {
@@ -31,7 +34,9 @@ impl Default for Settings {
             default_max: Duration::from_secs(2 * 3600),
             default_lang: Lang::En,
             allowed_hosts: crate::config::allowed_hosts(&crate::config::DEFAULT_BIND, &[]),
+            local_enabled: true,
             central_interval: Duration::from_secs(60),
+            local_interval: Duration::from_secs(30),
         }
     }
 }
