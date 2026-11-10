@@ -1,0 +1,16 @@
+[package]
+name = "zt-activity-watcher"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Web app that lists the nodes of a ZeroTier network with their last seen time, keeps a history and draws them in manual groups"
+authors = ["Iván Hernández Cazorla (Nesia Tech)"]
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/NesiaTech/zt-activity-watcher"
+keywords = ["zerotier", "network", "monitoring", "htmx", "axum"]
+categories = ["network-programming", "web-programming::http-server", "visualization"]
+# Not published to crates.io yet; that is decided with the first release.
+publish = false
+
+[dependencies]
