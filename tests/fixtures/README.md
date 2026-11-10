@@ -1,6 +1,6 @@
 # Fixtures
 
-These fixtures are synthetic: the IDs, IPs, names and dates are made up. IPv4 addresses are in the RFC 5737 documentation ranges (192.0.2.0/24 for addresses assigned by the network, 198.51.100.0/24 and 203.0.113.0/24 for physical ones), IPv6 addresses are in 2001:db8::/32 (RFC 3849) and the network ID `0123456789abcdef` is invented. Their shape (keys, types and formats) was checked on 2026-11-10 against the real responses of ZeroTier Central API v2 and of the local zerotier-one service.
+These fixtures are synthetic: the IDs, IPs, names and dates are made up. IPv4 addresses are in the RFC 5737 documentation ranges (192.0.2.0/24 for addresses assigned by the network, 198.51.100.0/24 and 203.0.113.0/24 for physical ones), IPv6 addresses are in 2001:db8::/32 (RFC 3849) and the network ID `0123456789abcdef` is invented. Their shape (keys, types and formats) was checked on 2026-11-10 against the real responses of ZeroTier Central API v2 and of the local zerotier-one service, using `cargo run --example shape`, which prints keys, types and formats but never IDs, addresses, names, dates or secrets (only booleans and a few enumerations such as `status` or `os`).
 
 Verified against real data:
 

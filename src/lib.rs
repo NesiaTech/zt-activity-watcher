@@ -11,6 +11,7 @@ pub mod layout;
 pub mod poller;
 pub mod repo;
 pub mod secret;
+pub mod shape;
 pub mod sqlite;
 pub mod state;
 pub mod web;
