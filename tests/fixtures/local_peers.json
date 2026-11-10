@@ -1,0 +1,73 @@
+[
+  {
+    "address": "b2c3d4e5f6",
+    "role": "LEAF",
+    "latency": 23,
+    "version": "1.16.2",
+    "versionMajor": 1,
+    "versionMinor": 16,
+    "versionRev": 2,
+    "paths": [
+      {
+        "address": "198.51.100.7/9993",
+        "active": true,
+        "expired": false,
+        "preferred": true,
+        "lastReceive": 1762790100000,
+        "lastSend": 1762790110000,
+        "trustedPathId": 0,
+        "localPort": 9993,
+        "localSocket": 1234567890
+      },
+      {
+        "address": "198.51.100.8/9993",
+        "active": false,
+        "expired": true,
+        "preferred": false,
+        "lastReceive": 1762780000000,
+        "lastSend": 0,
+        "trustedPathId": 0,
+        "localPort": 9993,
+        "localSocket": 1234567890
+      }
+    ],
+    "isBonded": false,
+    "tunneled": false
+  },
+  {
+    "address": "c3d4e5f6a7",
+    "role": "LEAF",
+    "latency": -1,
+    "version": "-1.-1.-1",
+    "paths": [],
+    "isBonded": false,
+    "tunneled": false,
+    "versionMajor": -1,
+    "versionMinor": -1,
+    "versionRev": -1
+  },
+  {
+    "address": "ffffffffff",
+    "role": "PLANET",
+    "latency": 80,
+    "version": "1.16.2",
+    "paths": [
+      {
+        "address": "198.51.100.9/9993",
+        "active": true,
+        "expired": false,
+        "preferred": true,
+        "lastReceive": 1762790390000,
+        "lastSend": 1762790395000,
+        "localPort": 9993,
+        "localSocket": 1234567890,
+        "trustedPathId": 0
+      }
+    ],
+    "isBonded": false,
+    "tunneled": false,
+    "versionMajor": 1,
+    "versionMinor": 16,
+    "versionRev": 2
+  }
+]

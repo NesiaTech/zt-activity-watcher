@@ -3,7 +3,7 @@
 
 //! Configuration through environment variables. Secrets are read once and live in `Secret`.
 
-use crate::{domain::parse_duration, secret::Secret};
+use crate::{domain::parse_duration, secret::Secret, zt};
 use anyhow::{Context, Result, anyhow, bail};
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -17,11 +17,15 @@ pub struct Config {
     /// Optional: the app only reads the members of `network_id`, which needs no organization. Validated when set.
     pub org_id: Option<String>,
     pub network_id: String,
+    pub central_url: String,
     pub central_interval: Duration,
     pub default_max: Duration,
     pub bind: SocketAddr,
     pub db_path: PathBuf,
 }
+
+/// Default base URL of the ZeroTier Central API.
+pub const DEFAULT_CENTRAL_URL: &str = "https://central.zerotier.com";
 
 /// Default listen address.
 pub const DEFAULT_BIND: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080));
@@ -65,10 +69,18 @@ impl Config {
 
         let data_dir = get("ZTAW_DATA_DIR").map(PathBuf::from).unwrap_or(data_dir);
 
+        let central_url = get("ZTAW_CENTRAL_URL").unwrap_or_else(|| DEFAULT_CENTRAL_URL.into());
+        let central_url = zt::central_base(&central_url).map(|u| u.as_str().trim_end_matches('/').to_string()).map_err(|e| {
+            anyhow!(
+                "ZTAW_CENTRAL_URL must be an https URL with no path, query, fragment or credentials, such as {DEFAULT_CENTRAL_URL} ({e})"
+            )
+        })?;
+
         Ok(Config {
             central_token,
             org_id,
             network_id,
+            central_url,
             central_interval: dur("ZTAW_POLL_CENTRAL_INTERVAL", "60s")?,
             default_max: dur("ZTAW_SEEN_THRESHOLD", "2h")?,
             bind,
@@ -136,6 +148,20 @@ mod tests {
     fn config_debug_does_not_leak_the_token() {
         let c = Config::from_lookup(lookup(&[]), PathBuf::new()).unwrap();
         assert!(!format!("{c:?}").contains("test-token"));
+    }
+
+    #[test]
+    fn central_url_must_be_https_without_a_path() {
+        let c = |url: &str| Config::from_lookup(lookup(&[("ZTAW_CENTRAL_URL", url)]), PathBuf::new());
+        assert_eq!(Config::from_lookup(lookup(&[]), PathBuf::new()).unwrap().central_url, "https://central.zerotier.com");
+        assert_eq!(c("https://central.example/").unwrap().central_url, "https://central.example");
+        assert_eq!(c("http://127.0.0.1:8081").unwrap().central_url, "http://127.0.0.1:8081", "plain http only for a local test server");
+        for bad in
+            ["http://central.zerotier.com", "https://central.zerotier.com/api/v2/network/x?y=", "https://a:b@central.example", "nope"]
+        {
+            let err = c(bad).unwrap_err().to_string();
+            assert!(err.contains("ZTAW_CENTRAL_URL"), "{bad}: {err}");
+        }
     }
 
     #[test]

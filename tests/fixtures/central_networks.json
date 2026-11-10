@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "id": "0123456789abcdef",
+      "name": "example-network",
+      "networkGroupId": "abcdefghijklmnopqrstuv",
+      "networkGroupName": "example-group",
+      "description": "Synthetic example network",
+      "kind": "v1",
+      "oidcConfigId": null
+    }
+  ]
+}
