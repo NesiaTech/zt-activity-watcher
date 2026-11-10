@@ -47,6 +47,7 @@ fn app(db: db::Db) -> Router {
         settings: Arc::new(Settings {
             default_max: Duration::from_secs(7200),
             default_lang: zt_activity_watcher::i18n::Lang::Es,
+            credit: None,
             ..Settings::default()
         }),
     })

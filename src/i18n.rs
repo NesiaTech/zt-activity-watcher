@@ -217,6 +217,12 @@ strings! {
     tip_group: "Grupo", "Group";
     route_is_local: "este es el nodo local", "this is the local node";
     route_none: "sin ruta directa", "no direct path";
+    // License
+    license: "Licencia", "License";
+    credit_made_in: "Hecho en el Atlántico por ", "Made in the Atlantic by ";
+    license_intro: "Este programa se distribuye bajo cualquiera de las dos licencias siguientes, a tu elección.", "This program is distributed under either of the following licenses, at your option.";
+    third_party: "Código de terceros", "Third-party code";
+    license_htmx: "HTMX 2.0.4, incluido en el binario, se distribuye con la licencia Zero-Clause BSD.", "HTMX 2.0.4, bundled in the binary, is distributed under the Zero-Clause BSD license.";
     // Errors and loose responses
     err_name: "El nombre del grupo debe tener entre 1 y 40 caracteres, sin caracteres de control", "The group name must be 1 to 40 characters, with no control characters";
     err_color: "El color no pertenece a la paleta", "The color is not in the palette";
@@ -235,6 +241,11 @@ strings! {
 impl Tr {
     pub fn code(self) -> &'static str {
         self.0.code()
+    }
+
+    /// SPDX expression of the program's license (from `Cargo.toml`).
+    pub fn license_id(self) -> &'static str {
+        env!("CARGO_PKG_LICENSE")
     }
 
     pub fn native_name(self) -> &'static str {

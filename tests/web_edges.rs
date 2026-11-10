@@ -52,6 +52,7 @@ async fn setup_with(local_enabled: bool) -> (Router, Db) {
         settings: Arc::new(Settings {
             default_max: Duration::from_secs(7200),
             default_lang: zt_activity_watcher::i18n::Lang::Es,
+            credit: None,
             local_enabled,
             ..Settings::default()
         }),

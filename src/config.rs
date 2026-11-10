@@ -53,9 +53,41 @@ pub struct Config {
     pub db_path: PathBuf,
     /// Interface language when the browser does not indicate any.
     pub lang: Lang,
+    /// Credit line shown in the footer; `None` hides it.
+    pub credit: Option<Credit>,
     /// Accepted values of the `Host` header; see [`allowed_hosts`].
     pub allowed_hosts: Vec<String>,
 }
+
+/// Credit line of the footer: some text, optionally followed by a linked name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credit {
+    /// Text before the link (the whole credit when there is no link).
+    pub before: String,
+    /// Text of the link.
+    pub label: String,
+    /// Link target. `None` renders `before` as plain text.
+    pub url: Option<String>,
+}
+
+impl Credit {
+    /// "Made in the Atlantic by Nesia Tech", with "Nesia Tech" linking to nesia.tech.
+    pub fn default_credit() -> Self {
+        Credit { before: "Made in the Atlantic by ".into(), label: "Nesia Tech".into(), url: Some("https://nesia.tech".into()) }
+    }
+
+    /// A custom credit from `ZTAW_CREDIT`: plain text, with no link.
+    pub fn plain(text: &str) -> Self {
+        Credit { before: text.to_string(), label: String::new(), url: None }
+    }
+
+    /// The credit as plain text, without the link.
+    pub fn text(&self) -> String {
+        format!("{}{}", self.before, if self.url.is_some() { self.label.as_str() } else { "" })
+    }
+}
+
+pub const MAX_CREDIT_CHARS: usize = 120;
 
 /// Largest accepted `ZTAW_RETENTION_DAYS` (about ten years).
 pub const MAX_RETENTION_DAYS: u64 = 3650;
@@ -179,6 +211,21 @@ impl Config {
             None => Lang::from_system_locale(|k| get(k)).unwrap_or(Lang::En),
         };
 
+        // ZTAW_CREDIT: unset keeps the default credit, an empty value hides it and any other text replaces it.
+        let credit = match lookup("ZTAW_CREDIT") {
+            None => Some(Credit::default_credit()),
+            Some(v) if v.trim().is_empty() => None,
+            Some(v) => {
+                let v = v.trim();
+                if v.chars().count() > MAX_CREDIT_CHARS || v.chars().any(char::is_control) {
+                    bail!(
+                        "ZTAW_CREDIT must have at most {MAX_CREDIT_CHARS} characters and no control characters (use an empty value to hide it)"
+                    );
+                }
+                Some(Credit::plain(v))
+            }
+        };
+
         let data_dir = get("ZTAW_DATA_DIR").map(PathBuf::from).unwrap_or(data_dir);
 
         let central_url = get("ZTAW_CENTRAL_URL").unwrap_or_else(|| DEFAULT_CENTRAL_URL.into());
@@ -206,6 +253,7 @@ impl Config {
             bind,
             db_path: data_dir.join(DB_FILE),
             lang,
+            credit,
             allowed_hosts: allowed_hosts(&bind, &extra_hosts),
         })
     }
@@ -268,6 +316,22 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn the_default_directory_is_tech_nesia() {
         assert!(default_data_dir().ends_with("Library/Application Support/tech.nesia.zt-activity-watcher"), "{:?}", default_data_dir());
+    }
+
+    #[test]
+    fn credit_default_hidden_or_custom() {
+        let c = |extra: &[(&str, &str)]| Config::from_lookup(lookup(extra), PathBuf::new());
+        let default = c(&[]).unwrap().credit.unwrap();
+        assert_eq!(default, Credit::default_credit(), "unset keeps the default");
+        assert_eq!(default.text(), "Made in the Atlantic by Nesia Tech");
+        assert_eq!(default.url.as_deref(), Some("https://nesia.tech"));
+        assert_eq!(c(&[("ZTAW_CREDIT", "")]).unwrap().credit, None, "empty hides it");
+        assert_eq!(c(&[("ZTAW_CREDIT", "   ")]).unwrap().credit, None, "blank hides it");
+        let custom = c(&[("ZTAW_CREDIT", "  Run by Acme  ")]).unwrap().credit.unwrap();
+        assert_eq!((custom.text().as_str(), custom.url), ("Run by Acme", None), "custom text is plain, with no link");
+        assert!(c(&[("ZTAW_CREDIT", &"x".repeat(MAX_CREDIT_CHARS + 1))]).is_err());
+        assert!(c(&[("ZTAW_CREDIT", &"x".repeat(MAX_CREDIT_CHARS))]).is_ok());
+        assert!(c(&[("ZTAW_CREDIT", "a\nb")]).is_err());
     }
 
     #[test]

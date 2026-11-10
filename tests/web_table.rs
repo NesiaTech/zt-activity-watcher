@@ -21,6 +21,7 @@ async fn app_with(members_json: &str) -> axum::Router {
         settings: Arc::new(Settings {
             default_max: Duration::from_secs(7200),
             default_lang: zt_activity_watcher::i18n::Lang::Es,
+            credit: None,
             ..Settings::default()
         }),
     })
@@ -137,6 +138,7 @@ async fn hidden_edges_survive_switching_view_and_language() {
     let graph = unescape(&graph);
     assert!(graph.contains(r#"<a href="/?max=30m&edges=0""#), "menu link to the table");
     assert!(graph.contains(r#"<a href="?max=30m&edges=0&lang=en""#), "language link");
+    assert!(graph.contains(r#"href="/license?max=30m&edges=0""#));
     let (_, table) = get(&app, "/?max=30m&edges=0").await;
     let table = unescape(&table);
     assert!(table.contains(r#"<a href="/graph?max=30m&edges=0""#), "and back to the graph");

@@ -33,7 +33,7 @@ async fn setup(default: Lang) -> (Router, Db) {
     groups::assign(&db, "a1b2c3d4e5", Some(g)).await.unwrap();
     let app = web::router(AppState {
         db: db.clone(),
-        settings: Arc::new(Settings { default_max: Duration::from_secs(7200), default_lang: default, ..Settings::default() }),
+        settings: Arc::new(Settings { default_max: Duration::from_secs(7200), default_lang: default, credit: None, ..Settings::default() }),
     });
     (app, db)
 }

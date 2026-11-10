@@ -26,6 +26,10 @@
 <main>
 {% block content %}{% endblock %}
 </main>
+<footer>
+{% if let Some(c) = credit %}<span class="credit">{{ c.before }}{% if let Some(u) = c.url %}<a href="{{ u }}" rel="noreferrer">{{ c.label }}</a>{% endif %}</span>{% endif %}
+<span class="license">{{ tr.license() }}: <a href="/license?{{ nav.qs() }}">{{ tr.license_id() }}</a></span>
+</footer>
 <div id="flash" class="flash" role="status" data-msg-error="{{ tr.flash_error() }}" data-msg-offline="{{ tr.flash_offline() }}"></div>
 </body>
 </html>

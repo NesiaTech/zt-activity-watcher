@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}{{ tr.license() }}{% endblock %}
+{% block content %}
+<h1>{{ tr.license() }}</h1>
+<p>{{ tr.license_intro() }}</p>
+<h2>MIT</h2>
+<pre class="legal" lang="en">{{ mit }}</pre>
+<h2>Apache-2.0</h2>
+<pre class="legal" lang="en">{{ apache }}</pre>
+<h2>{{ tr.third_party() }}</h2>
+<p>{{ tr.license_htmx() }}</p>
+<pre class="legal" lang="en">{{ htmx }}</pre>
+{% endblock %}

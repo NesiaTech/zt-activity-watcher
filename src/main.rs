@@ -66,6 +66,7 @@ async fn run() -> Result<()> {
         settings: Arc::new(Settings {
             default_max: cfg.default_max,
             default_lang: cfg.lang,
+            credit: cfg.credit.clone(),
             allowed_hosts: cfg.allowed_hosts.clone(),
             local_enabled: cfg.local.enabled,
             central_interval: cfg.central_interval,

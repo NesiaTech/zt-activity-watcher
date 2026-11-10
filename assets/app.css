@@ -24,6 +24,8 @@ header nav.langs a { font-weight: 400; color: var(--muted); }
 header nav.langs a[aria-current] { color: var(--fg); font-weight: 600; }
 nav a { color: var(--accent); text-decoration: none; font-weight: 600; }
 nav a[aria-current="page"] { color: var(--fg); border-bottom: 2px solid var(--fg); }
+footer { display: flex; flex-wrap: wrap; gap: .3rem 1.5rem; max-width: 72rem; margin: 0 auto; padding: 1rem; color: var(--muted); font-size: .85rem; }
+pre.legal { white-space: pre-wrap; overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .8rem 1rem; font: .8rem/1.45 ui-monospace, monospace; }
 main { max-width: 72rem; margin: 0 auto; padding: 1rem; }
 a { color: var(--accent); }
 h1 { font-size: 1.4rem; margin: .2rem 0 1rem; }

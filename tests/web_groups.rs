@@ -31,6 +31,7 @@ async fn setup() -> (Router, Db) {
         settings: Arc::new(Settings {
             default_max: Duration::from_secs(7200),
             default_lang: zt_activity_watcher::i18n::Lang::Es,
+            credit: None,
             ..Settings::default()
         }),
     });
@@ -384,6 +385,7 @@ async fn threshold_changes_marker_shape_and_text() {
         settings: Arc::new(Settings {
             default_max: Duration::from_secs(3600),
             default_lang: zt_activity_watcher::i18n::Lang::Es,
+            credit: None,
             ..Settings::default()
         }),
     });

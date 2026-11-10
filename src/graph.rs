@@ -4,6 +4,7 @@
 //! Graph view ("/graph") and group editing with HTMX forms.
 
 use crate::{
+    config::Credit,
     domain::{Freshness, NodeRow, format_ago_short, is_device_id, plausible_seen},
     groups::{self, GroupError, PALETTE},
     i18n::{Lang, Tr},
@@ -128,6 +129,7 @@ fn describe(details: &[(String, String)]) -> String {
 #[template(path = "graph.html")]
 struct GraphPage {
     tr: Tr,
+    credit: Option<Credit>,
     page: &'static str,
     max_param: String,
     nav: Nav,
@@ -346,7 +348,7 @@ async fn page(
     let tr = Tr(lang);
     let nav = q.nav(state.settings.default_max);
     let a = area(&state, tr, nav, None).await?;
-    render(&GraphPage { tr, page: "graph", max_param: a.max_param.clone(), nav, a })
+    render(&GraphPage { tr, credit: crate::web::credit(&state, tr), page: "graph", max_param: a.max_param.clone(), nav, a })
 }
 
 /// Turns the result of a group operation into the response fragment. `Ok` carries the text announced to

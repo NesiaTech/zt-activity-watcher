@@ -34,6 +34,7 @@ async fn setup() -> (Router, Db) {
         settings: Arc::new(Settings {
             default_max: Duration::from_secs(7200),
             default_lang: zt_activity_watcher::i18n::Lang::Es,
+            credit: None,
             ..Settings::default()
         }),
     });
@@ -222,7 +223,7 @@ async fn every_response_carries_the_security_headers_and_pages_have_no_inline_st
     let (app, db) = setup().await;
     let g = groups::create(&db, "Servers", "violet").await.unwrap();
     groups::assign(&db, "a1b2c3d4e5", Some(g)).await.unwrap();
-    let pages = ["/", "/nodes", "/graph", "/graph?edges=0", "/nodes/a1b2c3d4e5"];
+    let pages = ["/", "/nodes", "/graph", "/graph?edges=0", "/nodes/a1b2c3d4e5", "/license"];
     for uri in pages.into_iter().chain(["/static/app.css", "/static/htmx.min.js", "/static/icon.svg", "/favicon.ico", "/nodes/0000000000"])
     {
         for host in [HOST, "evil.example"] {
@@ -264,7 +265,7 @@ async fn the_stylesheet_is_served_from_the_binary_with_a_class_per_palette_color
 #[tokio::test]
 async fn pages_carry_the_status_region_and_the_own_script() {
     let (app, _db) = setup().await;
-    for uri in ["/", "/graph", "/nodes/a1b2c3d4e5"] {
+    for uri in ["/", "/graph", "/nodes/a1b2c3d4e5", "/license"] {
         let (_, html) = get(&app, uri).await;
         assert!(html.contains(r#"<div id="flash" class="flash" role="status" data-msg-error="No se pudo completar la operación." data-msg-offline="No se pudo contactar con el servidor."></div>"#), "{uri}");
         assert!(html.contains(r#"<script src="/static/app.js" defer></script>"#), "{uri}");
@@ -284,7 +285,7 @@ async fn pages_carry_the_status_region_and_the_own_script() {
 #[tokio::test]
 async fn the_icon_is_served_from_the_binary_and_answers_the_favicon_path() {
     let (app, _db) = setup().await;
-    for uri in ["/", "/graph", "/nodes/a1b2c3d4e5"] {
+    for uri in ["/", "/graph", "/nodes/a1b2c3d4e5", "/license"] {
         let (_, html) = get(&app, uri).await;
         assert!(html.contains(r#"<link rel="icon" href="/static/icon.svg" type="image/svg+xml">"#), "{uri}");
     }

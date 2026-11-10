@@ -4,6 +4,7 @@
 //! Web routes: full pages and HTMX fragments.
 
 use crate::{
+    config::Credit,
     domain::{Freshness, NodeRow, format_duration_param, is_device_id, parse_duration, plausible_seen},
     i18n::{Lang, Tr},
     repo,
@@ -24,12 +25,16 @@ const HTMX: &str = include_str!("../assets/htmx.min.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 const ICON: &str = include_str!("../assets/icon.svg");
+const LICENSE_MIT: &str = include_str!("../LICENSE-MIT");
+const LICENSE_APACHE: &str = include_str!("../LICENSE-APACHE");
+const LICENSE_HTMX: &str = include_str!("../assets/htmx.LICENSE");
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/nodes", get(nodes_table))
         .route("/nodes/{id}", get(node_detail))
+        .route("/license", get(license_page))
         .route("/static/htmx.min.js", get(htmx))
         .route("/static/app.css", get(app_css))
         .route("/static/app.js", get(app_js))
@@ -193,6 +198,12 @@ impl IntoResponse for AppError {
         tracing::error!(error = %self.0, "internal error");
         (StatusCode::INTERNAL_SERVER_ERROR, "error interno / internal error").into_response()
     }
+}
+
+/// The footer credit in the page language: the default credit is translated, a custom one is shown as configured.
+pub(crate) fn credit(state: &AppState, tr: Tr) -> Option<Credit> {
+    let c = state.settings.credit.clone()?;
+    Some(if c == Credit::default_credit() { Credit { before: tr.credit_made_in().into(), ..c } } else { c })
 }
 
 pub fn render<T: Template>(t: &T) -> Result<Html<String>, AppError> {
@@ -466,6 +477,7 @@ pub async fn table_view(state: &AppState, tr: Tr, nav: Nav) -> anyhow::Result<Ta
 #[template(path = "index.html")]
 struct IndexTemplate {
     tr: Tr,
+    credit: Option<Credit>,
     page: &'static str,
     max_param: String,
     nav: Nav,
@@ -486,7 +498,7 @@ async fn index(
 ) -> Result<Html<String>, AppError> {
     let (tr, nav) = (Tr(lang), q.nav(state.settings.default_max));
     let t = table_view(&state, tr, nav).await?;
-    render(&IndexTemplate { tr, page: "table", max_param: t.max_param.clone(), nav, t })
+    render(&IndexTemplate { tr, credit: credit(&state, tr), page: "table", max_param: t.max_param.clone(), nav, t })
 }
 
 async fn nodes_table(
@@ -517,6 +529,7 @@ pub struct ObservationView {
 #[template(path = "node_detail.html")]
 struct NodeDetailTemplate {
     tr: Tr,
+    credit: Option<Credit>,
     page: &'static str,
     max_param: String,
     nav: Nav,
@@ -580,6 +593,7 @@ async fn node_detail(
 
     render(&NodeDetailTemplate {
         tr,
+        credit: credit(&state, tr),
         page: "detail",
         max_param: nav.max_param(),
         nav,
@@ -652,4 +666,34 @@ mod tests {
         assert_eq!(authority_of("http://evil@127.0.0.1:8080"), None);
         assert_eq!(authority_of("ftp://x"), None);
     }
+}
+
+#[derive(Template)]
+#[template(path = "license.html")]
+struct LicenseTemplate {
+    tr: Tr,
+    credit: Option<Credit>,
+    page: &'static str,
+    nav: Nav,
+    mit: &'static str,
+    apache: &'static str,
+    htmx: &'static str,
+}
+
+/// The license texts, embedded in the binary so that it carries them wherever it goes.
+async fn license_page(
+    State(state): State<AppState>,
+    Extension(lang): Extension<Lang>,
+    Query(q): Query<MaxQuery>,
+) -> Result<Html<String>, AppError> {
+    let (tr, nav) = (Tr(lang), q.nav(state.settings.default_max));
+    render(&LicenseTemplate {
+        tr,
+        credit: credit(&state, tr),
+        page: "license",
+        nav,
+        mit: LICENSE_MIT,
+        apache: LICENSE_APACHE,
+        htmx: LICENSE_HTMX,
+    })
 }
