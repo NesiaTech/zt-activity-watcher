@@ -62,6 +62,19 @@ pub const MIGRATIONS: &[&str] = &[
         group_id INTEGER NOT NULL REFERENCES groups (id) ON DELETE CASCADE
     );
     CREATE INDEX group_members_group ON group_members (group_id);",
+    // 4: links of the local node with its peers (last successful query) and its own address.
+    "CREATE TABLE local_links (
+        device_id TEXT PRIMARY KEY,
+        direct INTEGER NOT NULL,
+        latency_ms INTEGER,
+        last_receive INTEGER,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE local_node (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        address TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    );",
 ];
 
 /// Error while bringing the schema up to date.
@@ -206,9 +219,9 @@ mod tests {
 
     #[test]
     fn published_migrations_never_change() {
-        // Migrations 1 to 3 are published: their SQL must stay byte for byte as it is. A change of the schema
+        // Migrations 1 to 4 are published: their SQL must stay byte for byte as it is. A change of the schema
         // goes in a new migration appended to the end of MIGRATIONS, never in an existing one.
-        const PUBLISHED: [u64; 3] = [0x9202_8cbf_2a1a_72a7, 0xe1d0_abb6_080a_8e26, 0x36db_b834_daba_ff44];
+        const PUBLISHED: [u64; 4] = [0x9202_8cbf_2a1a_72a7, 0xe1d0_abb6_080a_8e26, 0x36db_b834_daba_ff44, 0xb400_1a48_e4bb_3997];
         assert!(MIGRATIONS.len() >= PUBLISHED.len(), "a published migration was removed");
         for (i, expected) in PUBLISHED.iter().enumerate() {
             assert_eq!(fnv1a64(MIGRATIONS[i].as_bytes()), *expected, "migration {} was edited", i + 1);

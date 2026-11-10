@@ -130,6 +130,22 @@ async fn the_automatic_refresh_can_be_paused_and_resumed_from_the_server() {
 }
 
 #[tokio::test]
+async fn hidden_edges_survive_switching_view_and_language() {
+    let app = app_with(FIXTURE).await;
+    let (_, graph) = get(&app, "/graph?max=30m&edges=0").await;
+    let unescape = |s: &str| s.replace("&#38;", "&").replace("&amp;", "&");
+    let graph = unescape(&graph);
+    assert!(graph.contains(r#"<a href="/?max=30m&edges=0""#), "menu link to the table");
+    assert!(graph.contains(r#"<a href="?max=30m&edges=0&lang=en""#), "language link");
+    let (_, table) = get(&app, "/?max=30m&edges=0").await;
+    let table = unescape(&table);
+    assert!(table.contains(r#"<a href="/graph?max=30m&edges=0""#), "and back to the graph");
+    assert!(table.contains(r#"hx-get="/nodes?max=30m&edges=0""#));
+    let (_, detail) = get(&app, "/nodes/a1b2c3d4e5?max=30m&edges=0").await;
+    assert!(unescape(&detail).contains(r#"<a href="/graph?max=30m&edges=0""#));
+}
+
+#[tokio::test]
 async fn freshness_is_spoken_and_cells_have_their_headers() {
     let now = repo::now();
     let json = format!(r#"[{{"deviceId":"a1b2c3d4e5","name":"server-one","status":"authorized","lastSeenTime":{}}}]"#, now - 600);

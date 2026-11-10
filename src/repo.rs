@@ -3,7 +3,7 @@
 
 //! Data access for nodes and poller state.
 
-use crate::sqlite::rusqlite::{self, params};
+use crate::sqlite::rusqlite::{self, OptionalExtension, params};
 use crate::{
     db::Db,
     domain::{MAX_CLOCK_SKEW_SECS, NodeRow, is_device_id},
@@ -94,6 +94,35 @@ pub async fn replace_local_seen(db: &Db, seen: Vec<(String, Option<i64>)>, now: 
     in_transaction(db, move |tx| write_local_seen(tx, seen, now)).await
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalLink {
+    pub device_id: String,
+    pub direct: bool,
+    pub latency_ms: Option<i64>,
+    pub last_receive: Option<i64>,
+}
+
+/// Replaces the local node's links with those of the last successful query.
+pub async fn replace_local_links(db: &Db, node: Option<String>, links: Vec<LocalLink>, now: i64) -> Result<()> {
+    in_transaction(db, move |tx| write_local_links(tx, node, links, now)).await
+}
+
+/// Everything a successful local query produces (values, history, local node and links), written in a single
+/// transaction: either all of it is stored or none of it.
+pub async fn store_local_poll(
+    db: &Db,
+    node: Option<String>,
+    seen: Vec<(String, Option<i64>)>,
+    links: Vec<LocalLink>,
+    now: i64,
+) -> Result<()> {
+    in_transaction(db, move |tx| {
+        write_local_seen(tx, seen, now)?;
+        write_local_links(tx, node, links, now)
+    })
+    .await
+}
+
 async fn in_transaction(db: &Db, f: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<()> + Send + 'static) -> Result<()> {
     db.call(move |conn| {
         let tx = conn.transaction()?;
@@ -123,6 +152,42 @@ fn write_local_seen(tx: &rusqlite::Transaction<'_>, seen: Vec<(String, Option<i6
         obs.execute(params![id, now, ts, changed])?;
     }
     Ok(())
+}
+
+fn write_local_links(tx: &rusqlite::Transaction<'_>, node: Option<String>, links: Vec<LocalLink>, now: i64) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM local_links", [])?;
+    tx.execute("DELETE FROM local_node", [])?;
+    if let Some(addr) = node {
+        tx.execute("INSERT INTO local_node (id, address, updated_at) VALUES (1, ?1, ?2)", params![addr.to_ascii_lowercase(), now])?;
+    }
+    let mut st = tx.prepare(
+        "INSERT OR REPLACE INTO local_links (device_id, direct, latency_ms, last_receive, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for l in links {
+        st.execute(params![l.device_id.to_ascii_lowercase(), l.direct as i64, l.latency_ms, l.last_receive, now])?;
+    }
+    Ok(())
+}
+
+/// Address of the local node, as reported by the last successful local query.
+pub async fn local_node(db: &Db) -> Result<Option<String>> {
+    Ok(db.call(|conn| conn.query_row("SELECT address FROM local_node WHERE id = 1", [], |r| r.get(0)).optional()).await?)
+}
+
+/// Address of the local node and its links, ordered by node ID.
+pub async fn local_links(db: &Db) -> Result<(Option<String>, Vec<LocalLink>)> {
+    Ok(db
+        .call(|conn| {
+            let node: Option<String> = conn.query_row("SELECT address FROM local_node WHERE id = 1", [], |r| r.get(0)).optional()?;
+            let mut st = conn.prepare("SELECT device_id, direct, latency_ms, last_receive FROM local_links ORDER BY device_id")?;
+            let links = st
+                .query_map([], |r| {
+                    Ok(LocalLink { device_id: r.get(0)?, direct: r.get::<_, i64>(1)? == 1, latency_ms: r.get(2)?, last_receive: r.get(3)? })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<_, rusqlite::Error>((node, links))
+        })
+        .await?)
 }
 
 pub async fn record_poll(db: &Db, source: &'static str, now: i64, result: Result<(), String>) -> Result<()> {
@@ -436,6 +501,42 @@ mod tests {
         // And only once.
         replace_local_seen(&db, vec![("a1b2c3d4e5".to_string(), Some(500))], 1060).await.unwrap();
         assert_eq!(n_local(&db).await, 1);
+    }
+
+    #[tokio::test]
+    async fn local_links_are_replaced_on_every_poll() {
+        let db = open_memory().await.unwrap();
+        assert_eq!(local_links(&db).await.unwrap(), (None, vec![]));
+        let l = |id: &str, direct| LocalLink { device_id: id.into(), direct, latency_ms: Some(20), last_receive: Some(5) };
+        replace_local_links(&db, Some("A1B2C3D4E5".into()), vec![l("b2c3d4e5f6", true), l("c3d4e5f6a7", false)], 10).await.unwrap();
+        let (node, links) = local_links(&db).await.unwrap();
+        assert_eq!(node.as_deref(), Some("a1b2c3d4e5"));
+        assert_eq!(links.len(), 2);
+        assert!(links[0].direct && !links[1].direct);
+        replace_local_links(&db, None, vec![], 20).await.unwrap();
+        assert_eq!(local_links(&db).await.unwrap(), (None, vec![]));
+    }
+
+    #[tokio::test]
+    async fn a_local_poll_is_stored_all_or_nothing() {
+        let db = open_memory().await.unwrap();
+        upsert_members(&db, members(), 1000).await.unwrap();
+        let link = LocalLink { device_id: "b2c3d4e5f6".into(), direct: true, latency_ms: Some(20), last_receive: Some(900) };
+        store_local_poll(&db, Some("a1b2c3d4e5".into()), vec![("b2c3d4e5f6".into(), Some(900))], vec![link.clone()], 2000).await.unwrap();
+        assert_eq!(local_links(&db).await.unwrap(), (Some("a1b2c3d4e5".into()), vec![link.clone()]));
+        let local_rows = |db: &Db| {
+            let db = db.clone();
+            async move { recent_observations(&db, "b2c3d4e5f6", 100).await.unwrap().iter().filter(|o| o.source == "local").count() }
+        };
+        assert_eq!(local_rows(&db).await, 1);
+
+        // The links cannot be written: the values and the history written before them in the same query roll back.
+        db.call(|c| c.execute_batch("DROP TABLE local_links")).await.unwrap();
+        assert!(store_local_poll(&db, None, vec![("b2c3d4e5f6".into(), Some(1500))], vec![], 2030).await.is_err());
+        assert_eq!(get_node(&db, "b2c3d4e5f6").await.unwrap().unwrap().0.local_seen, Some(900));
+        assert_eq!(local_rows(&db).await, 1);
+        let node: Option<String> = db.call(|c| c.query_row("SELECT address FROM local_node", [], |r| r.get(0)).optional()).await.unwrap();
+        assert_eq!(node.as_deref(), Some("a1b2c3d4e5"));
     }
 
     #[tokio::test]

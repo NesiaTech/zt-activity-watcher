@@ -32,11 +32,18 @@
 {% endif %}
 </section>
 
+<p class="status">{% if a.edges_on %}{% if a.edge_count > 0 %}{{ a.edges_text }} {% endif %}<a href="{{ a.toggle_href }}">{{ tr.hide_edges() }}</a>{% else %}{{ tr.edges_hidden() }} <a href="{{ a.toggle_href }}">{{ tr.show_edges() }}</a>{% endif %}{% if let Some(note) = a.edges_note %} <span class="error">{{ note }}</span>{% endif %}</p>
+
 <ul class="legend" role="list" aria-label="{{ tr.legend_label() }}">
 <li><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><circle class="m-within" r="9"/></svg> {{ a.legend_within }}</li>
 <li><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><rect class="m-stale" x="-8" y="-8" width="16" height="16" transform="rotate(45)"/></svg> {{ tr.legend_stale() }}</li>
 <li><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><polygon class="m-old" points="0,-10 10,8 -10,8"/></svg> {{ tr.legend_old() }}</li>
 <li><svg width="20" height="20" viewBox="-12 -12 24 24" aria-hidden="true"><circle class="m-unknown" r="9"/></svg> {{ tr.legend_unknown() }}</li>
+{% if a.edge_count > 0 %}
+<li><svg width="34" height="20" viewBox="0 -10 34 20" aria-hidden="true"><line class="edge e-direct" x1="2" y1="0" x2="32" y2="0"/></svg> {{ tr.legend_direct() }}</li>
+<li><svg width="34" height="20" viewBox="0 -10 34 20" aria-hidden="true"><line class="edge e-relay" x1="2" y1="0" x2="32" y2="0"/></svg> {{ tr.legend_relay() }}</li>
+<li><svg width="26" height="26" viewBox="-13 -13 26 26" aria-hidden="true"><circle class="m-within" r="6"/><circle class="hub" r="11"/></svg> {{ tr.legend_local() }}</li>
+{% endif %}
 </ul>
 
 <div class="graph-wrap" tabindex="0" role="region" aria-label="{{ tr.graph_region() }}">

@@ -7,8 +7,8 @@ use crate::{
     domain::{Freshness, NodeRow, format_ago_short, is_device_id, plausible_seen},
     groups::{self, GroupError, PALETTE},
     i18n::{Lang, Tr},
-    layout::{self, LGroup, LNode, Layout},
-    repo,
+    layout::{self, LEdge, LGroup, LNode, Layout},
+    repo::{self, LocalLink},
     state::AppState,
     web::{AppError, LocalData, MaxQuery, Nav, NodesTableTemplate, PollStatus, fmt_utc, poll_status, render, table_view},
 };
@@ -21,7 +21,24 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use tokio::sync::Semaphore;
+
+/// Graph layouts that may run at the same time. Each one is bounded by the layout work budget; this caps
+/// the CPU that many concurrent `GET /graph` (from several tabs, or a page that keeps loading it) can use.
+pub const MAX_CONCURRENT_LAYOUTS: usize = 2;
+static LAYOUT_PERMITS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_LAYOUTS);
+
+/// Runs the CPU-bound `job` off the async runtime once a permit of `permits` is free. The permit moves into
+/// the blocking job, so it stays taken until the job ends even if the request is dropped meanwhile.
+async fn run_limited<T: Send + 'static>(permits: &'static Semaphore, job: impl FnOnce() -> T + Send + 'static) -> Result<T, AppError> {
+    let permit = permits.acquire().await?;
+    Ok(tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        job()
+    })
+    .await?)
+}
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -62,8 +79,16 @@ pub struct ColorOption {
 
 pub struct GraphArea {
     pub max_param: String,
-    /// Query parameters for this view's forms and links (`max=2h` plus `&refresh=off` when set).
+    /// Query parameters for this view's forms and links (`max=2h` plus `&edges=0` and `&refresh=off` when set).
     pub qs: String,
+    pub edges_suffix: String,
+    pub edges_on: bool,
+    /// There is valid local data and the local node is a member of the network.
+    pub edges_available: bool,
+    pub edge_count: usize,
+    pub edges_note: Option<String>,
+    pub toggle_href: String,
+    pub edges_text: String,
     pub legend_within: String,
     /// State of the pollers, so the graph never shows out-of-date data without saying so.
     pub poll: PollStatus,
@@ -125,7 +150,7 @@ struct NodeCtx {
     local: LocalData,
 }
 
-fn lnode(cx: &NodeCtx, n: &NodeRow, group: &str) -> LNode {
+fn lnode(cx: &NodeCtx, n: &NodeRow, group: &str, route: Option<String>, is_local: bool) -> LNode {
     let NodeCtx { tr, now, max_secs, local } = *cx;
     // A time far in the future counts as no data, like its freshness.
     let plausible = plausible_seen(n.last_seen_time, now);
@@ -147,14 +172,19 @@ fn lnode(cx: &NodeCtx, n: &NodeRow, group: &str) -> LNode {
         (None, false) => system,
         (None, true) => "—".to_string(),
     };
-    let details = vec![
+    let mut details = vec![
         (tr.tip_status().to_string(), tr.status(n.status.as_deref()).to_string()),
         (tr.tip_seen_ctrl().to_string(), seen),
-        (tr.tip_seen_local().to_string(), local.seen_text(tr, n.local_seen, now)),
+        (tr.tip_seen_local().to_string(), local.seen_text(tr, n.local_seen, now, is_local)),
+    ];
+    if let Some(route) = route {
+        details.push((tr.tip_route().to_string(), route));
+    }
+    details.extend([
         (tr.tip_ips().to_string(), ips),
         (tr.tip_version().to_string(), version),
         (tr.tip_group().to_string(), group.to_string()),
-    ];
+    ]);
     let fresh = Freshness::of(n.last_seen_time, now, max_secs);
     // A short accessible name; the card data goes to the description (`GraphArea::desc`).
     let aria = format!("{}, {}, {}", n.display_name(), tr.freshness(fresh), tr.ago_text(plausible, now));
@@ -164,25 +194,40 @@ fn lnode(cx: &NodeCtx, n: &NodeRow, group: &str) -> LNode {
         ago: plausible.map(|t| format_ago_short(now - t)).unwrap_or_else(|| tr.no_data().into()),
         fresh,
         details,
+        is_local,
         aria,
     }
 }
 
 pub async fn area(state: &AppState, tr: Tr, nav: Nav, error: Option<String>) -> Result<GraphArea, AppError> {
+    let (max, want_edges) = (nav.max, nav.edges_on);
     let now = repo::now();
-    let max_secs = nav.max.as_secs() as i64;
+    let max_secs = max.as_secs() as i64;
     let gs = groups::list(&state.db).await?;
     let nodes = repo::list_nodes(&state.db).await?;
     let poll = poll_status(state, tr, now).await?;
     let local = poll.local;
     let cx = NodeCtx { tr, now, max_secs, local };
+    let (local_node, links) = repo::local_links(&state.db).await?;
+    let member_ids: HashSet<&str> = nodes.iter().map(|n| n.device_id.as_str()).collect();
+    // The local node is only the origin of the edges if it is a present member of this network.
+    let hub: Option<String> = local_node.filter(|id| member_ids.contains(id.as_str()));
+    let edges_available = local.is_fresh() && hub.is_some();
+    let link_of: HashMap<&str, &LocalLink> = links.iter().map(|l| (l.device_id.as_str(), l)).collect();
     let group_names: HashMap<i64, &str> = gs.iter().map(|g| (g.id, g.name.as_str())).collect();
 
     let mut by_group: HashMap<Option<i64>, Vec<LNode>> = HashMap::new();
     let mut descs = HashMap::new();
     for n in &nodes {
         let group = n.group_id.and_then(|g| group_names.get(&g).copied()).unwrap_or(tr.no_group());
-        let node = lnode(&cx, n, group);
+        let is_local = hub.as_deref() == Some(n.device_id.as_str());
+        // The local node has no route to itself: its "seen by this node" row already says what it is.
+        let route = (edges_available && !is_local).then(|| match link_of.get(n.device_id.as_str()) {
+            Some(l) if l.direct => tr.route_direct(l.latency_ms),
+            Some(_) => tr.route_none().to_string(),
+            None => tr.no_data().to_string(),
+        });
+        let node = lnode(&cx, n, group, route, is_local);
         descs.insert(node.id.clone(), describe(&node.details));
         by_group.entry(n.group_id).or_default().push(node);
     }
@@ -200,9 +245,30 @@ pub async fn area(state: &AppState, tr: Tr, nav: Nav, error: Option<String>) -> 
     lgroups.push(LGroup { key: None, name: tr.no_group().into(), color: "#6b7280".into(), nodes: ungrouped });
 
     let counts: HashMap<i64, usize> = lgroups.iter().filter_map(|g| g.key.map(|k| (k, g.nodes.len()))).collect();
-    let layout = layout::layout(&lgroups);
+    let ledges: Vec<LEdge> = match (&hub, want_edges && edges_available) {
+        (Some(h), true) => links
+            .iter()
+            .filter(|l| &l.device_id != h && member_ids.contains(l.device_id.as_str()))
+            .map(|l| LEdge { from: h.clone(), to: l.device_id.clone(), direct: l.direct })
+            .collect(),
+        _ => Vec::new(),
+    };
+    // CPU-bound (bounded by the layout work budget): off the async runtime and at most MAX_CONCURRENT_LAYOUTS
+    // at a time. A join error becomes an AppError.
+    let layout = run_limited(&LAYOUT_PERMITS, move || layout::layout_with_edges(&lgroups, &ledges)).await?;
+    let edge_count = layout.edges.len();
+    let edges_note = match (want_edges, local, hub.is_some()) {
+        (false, _, _) => None,
+        (true, LocalData::Disabled, _) => Some(tr.edges_note_local_disabled().to_string()),
+        // Never queried, stalled or failed: the status line above says which, and why.
+        (true, LocalData::Unavailable, _) => Some(tr.edges_note_local_unavailable().to_string()),
+        (true, LocalData::Fresh, false) => Some(tr.edges_note_not_member().to_string()),
+        (true, LocalData::Fresh, true) => None,
+    };
     let max_param = nav.max_param();
     let qs = nav.qs();
+    let toggle_href = format!("/graph?{}", nav.qs_toggle_edges());
+    let edges_suffix = nav.flags();
 
     let last = gs.len().saturating_sub(1);
     let group_views: Vec<GroupView> = gs
@@ -234,14 +300,25 @@ pub async fn area(state: &AppState, tr: Tr, nav: Nav, error: Option<String>) -> 
         .collect();
 
     let mut summary = tr.graph_summary(nodes.len(), gs.len(), ungrouped_count, &max_param);
+    if edge_count > 0 {
+        summary.push_str(&tr.graph_summary_edges(edge_count));
+    }
     for g in &group_views {
         summary.push_str(&tr.graph_summary_group(&g.name, g.count));
     }
 
     let legend_within = tr.legend_within(&max_param);
+    let edges_text = tr.edges_drawn(edge_count);
     Ok(GraphArea {
         max_param,
         qs,
+        edges_suffix,
+        edges_on: want_edges,
+        edges_available,
+        edge_count,
+        edges_note,
+        toggle_href,
+        edges_text,
         legend_within,
         poll,
         error,
@@ -429,4 +506,61 @@ async fn assign_node(
     let mut t = table_view(&state, tr, nav).await?;
     t.notice = Some(tr.notice_node_grouped(node.display_name(), group_name.as_deref()));
     Ok(render(&NodesTableTemplate { tr, t })?.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn layouts_run_at_most_two_at_a_time() {
+        static PERMITS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_LAYOUTS);
+        let (running, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        // Each job waits for a second one to be running: with fewer permits this would never finish.
+        let pair = Arc::new(std::sync::Barrier::new(2));
+        let jobs: Vec<_> = (0..6)
+            .map(|i| {
+                let (running, peak, pair) = (running.clone(), peak.clone(), pair.clone());
+                tokio::spawn(run_limited(&PERMITS, move || {
+                    let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    pair.wait();
+                    std::thread::sleep(Duration::from_millis(10));
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    i
+                }))
+            })
+            .collect();
+        let mut results = Vec::new();
+        for job in jobs {
+            let done = tokio::time::timeout(Duration::from_secs(10), job).await.expect("two layouts can run at once");
+            results.push(done.unwrap().map_err(|_| "layout failed").unwrap());
+        }
+        assert_eq!(results, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(peak.load(Ordering::SeqCst), MAX_CONCURRENT_LAYOUTS);
+        assert_eq!(MAX_CONCURRENT_LAYOUTS, 2);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_request_keeps_its_permit_until_the_layout_ends() {
+        static PERMITS: Semaphore = Semaphore::const_new(1);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
+        let request = tokio::spawn(run_limited(&PERMITS, move || {
+            started_tx.send(()).unwrap();
+            finish_rx.recv().unwrap();
+        }));
+        tokio::task::spawn_blocking(move || started_rx.recv().unwrap()).await.unwrap();
+        // The client goes away while its layout is still running.
+        request.abort();
+        assert!(request.await.is_err_and(|e| e.is_cancelled()));
+        assert_eq!(PERMITS.available_permits(), 0, "the running layout still holds its permit");
+        finish_tx.send(()).unwrap();
+        let _permit = tokio::time::timeout(Duration::from_secs(5), PERMITS.acquire()).await.unwrap().unwrap();
+    }
 }

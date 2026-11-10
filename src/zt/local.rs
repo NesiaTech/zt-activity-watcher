@@ -26,6 +26,11 @@ pub struct Status {
 pub struct Peer {
     pub address: String,
     #[serde(default)]
+    pub role: Option<String>,
+    /// Latency in ms; -1 or absent if unknown.
+    #[serde(default)]
+    pub latency: Option<i64>,
+    #[serde(default)]
     pub paths: Vec<PeerPath>,
 }
 
@@ -34,9 +39,27 @@ pub struct Peer {
 pub struct PeerPath {
     #[serde(default)]
     pub last_receive: i64,
+    #[serde(default)]
+    pub active: Option<bool>,
+    #[serde(default)]
+    pub expired: Option<bool>,
 }
 
 impl Peer {
+    /// PLANET and MOON peers are ZeroTier roots, not nodes of the network.
+    pub fn is_network_peer(&self) -> bool {
+        !matches!(self.role.as_deref(), Some("PLANET" | "MOON"))
+    }
+
+    /// There is at least one active, non-expired direct physical path. A peer without paths is reached through a relay or not at all.
+    pub fn is_direct(&self) -> bool {
+        self.paths.iter().any(|p| p.active.unwrap_or(true) && !p.expired.unwrap_or(false))
+    }
+
+    pub fn latency_ms(&self) -> Option<i64> {
+        self.latency.filter(|l| *l >= 0)
+    }
+
     /// Last packet received from this node through any of its paths (epoch in seconds).
     pub fn last_receive_secs(&self) -> Option<i64> {
         self.paths.iter().map(|p| p.last_receive).filter(|ms| *ms > 0).max().map(|ms| ms / 1000)

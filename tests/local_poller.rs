@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // SPDX-FileCopyrightText: 2026 Iván Hernández Cazorla (Nesia Tech)
 
-//! The local zerotier-one poller against a mock service: data matched by node ID, and an unreachable service
-//! or unreadable token that only turn the local column into "n/a".
+//! The local zerotier-one poller against a mock service: data matched by node ID, links of the local node,
+//! and an unreachable service or unreadable token that only turn the local column into "n/a".
 
 use axum::{Router, http::Uri, response::IntoResponse};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -74,6 +74,25 @@ async fn matches_by_id_and_shows_the_local_data() {
     assert_eq!(camera.local_seen, None);
     let html = nodes_html(&app(db)).await;
     assert!(!html.contains(">n/d<"), "a healthy service must not produce n/a: {html}");
+}
+
+#[tokio::test]
+async fn stores_the_local_node_links() {
+    let db = seeded().await;
+    let client = LocalClient::new(&mock_local().await).unwrap();
+    let auth = LocalAuth::Env(Secret::new("fake-token".into()));
+    poller::poll_local_once(&db, &client, &auth).await.unwrap();
+    let (node, links) = repo::local_links(&db).await.unwrap();
+    assert_eq!(node.as_deref(), Some("a1b2c3d4e5"));
+    // The PLANET root (ffffffffff) is not a node of the network.
+    let ids: Vec<_> = links.iter().map(|l| l.device_id.as_str()).collect();
+    assert_eq!(ids, ["b2c3d4e5f6", "c3d4e5f6a7"]);
+    assert!(links[0].direct);
+    assert_eq!(links[0].latency_ms, Some(23));
+    assert_eq!(links[0].last_receive, Some(1_762_790_100));
+    // Peer without paths and with latency -1: no direct path and no latency.
+    assert!(!links[1].direct);
+    assert_eq!(links[1].latency_ms, None);
 }
 
 #[tokio::test]

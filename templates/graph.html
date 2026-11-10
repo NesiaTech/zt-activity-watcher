@@ -5,9 +5,10 @@
 <form method="get" action="/graph" class="threshold">
 <label>{{ tr.threshold_label() }} <input name="max" value="{{ max_param }}" pattern="[0-9]+[smhd]?" title="{{ tr.threshold_hint() }}" aria-describedby="max-hint"></label>
 <span id="max-hint" class="note">{{ tr.threshold_hint() }}</span>
+{% if !nav.edges_on %}<input type="hidden" name="edges" value="0">{% endif %}
 {% if !nav.refresh_on %}<input type="hidden" name="refresh" value="off">{% endif %}
 <button type="submit">{{ tr.apply() }}</button>
-<span>{{ tr.shortcuts() }} <a href="/graph?max=30m{{ nav.flags() }}">30m</a> · <a href="/graph?max=2h{{ nav.flags() }}">2h</a> · <a href="/graph?max=1d{{ nav.flags() }}">1d</a></span>
+<span>{{ tr.shortcuts() }} <a href="/graph?max=30m{{ a.edges_suffix }}">30m</a> · <a href="/graph?max=2h{{ a.edges_suffix }}">2h</a> · <a href="/graph?max=1d{{ a.edges_suffix }}">1d</a></span>
 </form>
 <div id="graph-area">
 {% include "graph_area.html" %}

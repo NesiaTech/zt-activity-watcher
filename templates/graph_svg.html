@@ -6,8 +6,12 @@
 <text class="ng" x="{{ b.x + 14 }}" y="{{ b.y + 24 }}">{{ b.name }} · {{ b.count }}</text>
 {% if b.count == 0 %}<text class="ns" x="{{ b.empty_x }}" y="{{ b.empty_y }}" text-anchor="middle">{{ tr.svg_empty_group() }}</text>{% endif %}
 {% endfor %}
+{% for e in a.layout.edges %}
+<path class="edge {% if e.direct %}e-direct{% else %}e-relay{% endif %}" d="{{ e.d }}"/>
+{% endfor %}
 {% for b in a.layout.bubbles %}
 {% for n in b.nodes %}
+{% if n.is_local %}<circle class="hub" cx="{{ n.cx }}" cy="{{ n.cy }}" r="17"/>{% endif %}
 {% if n.fresh.css() == "within" %}<circle class="marker m-within" cx="{{ n.cx }}" cy="{{ n.cy }}" r="11"/>
 {% else if n.fresh.css() == "stale" %}<rect class="marker m-stale" x="{{ n.cx - 8 }}" y="{{ n.cy - 8 }}" width="16" height="16" transform="rotate(45 {{ n.cx }} {{ n.cy }})"/>
 {% else if n.fresh.css() == "old" %}<polygon class="marker m-old" points="{{ n.cx }},{{ n.cy - 12 }} {{ n.cx + 12 }},{{ n.cy + 10 }} {{ n.cx - 12 }},{{ n.cy + 10 }}"/>
@@ -27,6 +31,7 @@
 <desc id="nd-{{ n.id }}">{{ a.desc(n.id) }}</desc>
 <rect class="hit" x="{{ n.x }}" y="{{ n.y }}" width="96" height="76"/>
 <rect class="ring" x="{{ n.x + 4 }}" y="{{ n.y + 2 }}" width="88" height="70" rx="10"/>
+{% for e in a.layout.edges %}{% if e.from == n.id || e.to == n.id %}<path class="edge {% if e.direct %}e-direct{% else %}e-relay{% endif %} edge-hl" d="{{ e.d }}"/>{% endif %}{% endfor %}
 <g class="tip" aria-hidden="true">
 <rect class="tip-bg" x="{{ n.tip.x }}" y="{{ n.tip.y }}" width="{{ n.tip.w }}" height="{{ n.tip.h }}" rx="10"/>
 <rect x="{{ n.tip.x }}" y="{{ n.tip.y + 8 }}" width="4" height="{{ n.tip.h - 16 }}" rx="2" fill="{{ b.color }}"/>

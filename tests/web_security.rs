@@ -222,7 +222,7 @@ async fn every_response_carries_the_security_headers_and_pages_have_no_inline_st
     let (app, db) = setup().await;
     let g = groups::create(&db, "Servers", "violet").await.unwrap();
     groups::assign(&db, "a1b2c3d4e5", Some(g)).await.unwrap();
-    let pages = ["/", "/nodes", "/graph", "/nodes/a1b2c3d4e5"];
+    let pages = ["/", "/nodes", "/graph", "/graph?edges=0", "/nodes/a1b2c3d4e5"];
     for uri in pages.into_iter().chain(["/static/app.css", "/static/htmx.min.js", "/static/icon.svg", "/favicon.ico", "/nodes/0000000000"])
     {
         for host in [HOST, "evil.example"] {

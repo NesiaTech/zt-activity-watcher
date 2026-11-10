@@ -115,14 +115,25 @@ pub async fn poll_local_once(db: &Db, client: &LocalClient, auth: &LocalAuth) ->
     let now = repo::now();
     let result = async {
         let token = local_token(auth).await?;
-        client.status(&token).await.map_err(|e| match e {
+        let status = client.status(&token).await.map_err(|e| match e {
             ClientError::Status(401) | ClientError::Status(403) => "unauthorized_local".to_string(),
             e => e.code(),
         })?;
         let peers = client.peers(&token).await.map_err(|e| e.code())?;
         let seen: Vec<_> = peers.iter().filter(|p| is_device_id(&p.address)).map(|p| (p.address.clone(), p.last_receive_secs())).collect();
         let n = seen.len();
-        repo::replace_local_seen(db, seen, now).await.map_err(|_| "db".to_string())?;
+        let links: Vec<_> = peers
+            .iter()
+            .filter(|p| is_device_id(&p.address) && p.is_network_peer())
+            .map(|p| repo::LocalLink {
+                device_id: p.address.clone(),
+                direct: p.is_direct(),
+                latency_ms: p.latency_ms(),
+                last_receive: p.last_receive_secs(),
+            })
+            .collect();
+        let node = Some(status.address.clone()).filter(|a| is_device_id(a));
+        repo::store_local_poll(db, node, seen, links, now).await.map_err(|_| "db".to_string())?;
         Ok::<usize, String>(n)
     }
     .await;

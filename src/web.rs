@@ -199,11 +199,12 @@ pub fn render<T: Template>(t: &T) -> Result<Html<String>, AppError> {
     Ok(Html(t.render()?))
 }
 
-/// Query parameters shared by the pages and fragments: the threshold (`max`) and the paused table refresh
-/// (`refresh=off`). Unknown or invalid values fall back to the defaults.
+/// Query parameters shared by the pages and fragments: the threshold (`max`), hidden edges (`edges=0`)
+/// and the paused table refresh (`refresh=off`). Unknown or invalid values fall back to the defaults.
 #[derive(Debug, Deserialize, Default)]
 pub struct MaxQuery {
     pub max: Option<String>,
+    pub edges: Option<String>,
     pub refresh: Option<String>,
 }
 
@@ -213,7 +214,7 @@ impl MaxQuery {
     }
 
     pub fn nav(&self, default: Duration) -> Nav {
-        Nav { max: self.resolve(default), refresh_on: self.refresh.as_deref() != Some("off") }
+        Nav { max: self.resolve(default), edges_on: self.edges.as_deref() != Some("0"), refresh_on: self.refresh.as_deref() != Some("off") }
     }
 }
 
@@ -221,6 +222,8 @@ impl MaxQuery {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Nav {
     pub max: Duration,
+    /// Edges drawn in the graph (`edges=0` hides them).
+    pub edges_on: bool,
     /// Periodic refresh of the table (`refresh=off` pauses it).
     pub refresh_on: bool,
 }
@@ -230,30 +233,37 @@ impl Nav {
         format_duration_param(self.max)
     }
 
-    fn query(&self, refresh_on: bool) -> String {
-        format!("max={}{}", self.max_param(), Self::flags_of(refresh_on))
+    fn query(&self, edges_on: bool, refresh_on: bool) -> String {
+        format!("max={}{}", self.max_param(), Self::flags_of(edges_on, refresh_on))
     }
 
-    fn flags_of(refresh_on: bool) -> String {
+    fn flags_of(edges_on: bool, refresh_on: bool) -> String {
         let mut flags = String::new();
+        if !edges_on {
+            flags.push_str("&edges=0");
+        }
         if !refresh_on {
             flags.push_str("&refresh=off");
         }
         flags
     }
 
-    /// `max=2h`, followed by the non-default preferences (`&refresh=off`).
+    /// `max=2h`, followed by the non-default preferences (`&edges=0`, `&refresh=off`).
     pub fn qs(&self) -> String {
-        self.query(self.refresh_on)
+        self.query(self.edges_on, self.refresh_on)
     }
 
     /// The non-default preferences alone, for links that set their own threshold.
     pub fn flags(&self) -> String {
-        Self::flags_of(self.refresh_on)
+        Self::flags_of(self.edges_on, self.refresh_on)
+    }
+
+    pub fn qs_toggle_edges(&self) -> String {
+        self.query(!self.edges_on, self.refresh_on)
     }
 
     pub fn qs_toggle_refresh(&self) -> String {
-        self.query(!self.refresh_on)
+        self.query(self.edges_on, !self.refresh_on)
     }
 }
 
@@ -356,9 +366,14 @@ pub enum LocalData {
 }
 
 impl LocalData {
-    /// Text of a "seen by this node" value.
-    pub fn seen_text(self, tr: Tr, seen: Option<i64>, now: i64) -> String {
+    pub fn is_fresh(self) -> bool {
+        self == LocalData::Fresh
+    }
+
+    /// Text of a "seen by this node" value. The local node does not see itself, so it is named as such.
+    pub fn seen_text(self, tr: Tr, seen: Option<i64>, now: i64, is_local: bool) -> String {
         match self {
+            LocalData::Fresh if is_local => tr.route_is_local().into(),
             LocalData::Fresh => tr.ago_text(seen, now),
             LocalData::Unavailable => tr.na().into(),
             LocalData::Disabled => tr.local_disabled().into(),
@@ -366,7 +381,8 @@ impl LocalData {
     }
 }
 
-pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64, local: LocalData) -> NodeView {
+/// `local_node` is the address of the node this app runs next to (see `repo::local_node`).
+pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64, local: LocalData, local_node: Option<&str>) -> NodeView {
     let fresh = Freshness::of(n.last_seen_time, now, max_secs);
     NodeView {
         id: n.device_id.clone(),
@@ -382,7 +398,7 @@ pub(crate) fn node_view(tr: Tr, n: &NodeRow, now: i64, max_secs: i64, local: Loc
         fresh_css: fresh.css(),
         fresh_label: tr.freshness(fresh),
         fresh_symbol: symbol(fresh),
-        local_text: local.seen_text(tr, n.local_seen, now),
+        local_text: local.seen_text(tr, n.local_seen, now, local_node == Some(n.device_id.as_str())),
         group_id: n.group_id,
         aria_group: tr.aria_group_of(n.display_name()),
         aria_link: tr.aria_node_link(&n.device_id, n.display_name()),
@@ -435,9 +451,10 @@ pub async fn table_view(state: &AppState, tr: Tr, nav: Nav) -> anyhow::Result<Ta
     let poll = poll_status(state, tr, now).await?;
     let max_secs = nav.max.as_secs() as i64;
     let nodes = repo::list_nodes(&state.db).await?;
+    let local_node = repo::local_node(&state.db).await?;
     Ok(TableView {
         nav,
-        nodes: nodes.iter().map(|n| node_view(tr, n, now, max_secs, poll.local)).collect(),
+        nodes: nodes.iter().map(|n| node_view(tr, n, now, max_secs, poll.local, local_node.as_deref())).collect(),
         groups: crate::groups::list(&state.db).await?.into_iter().map(|g| GroupOption { id: g.id, name: g.name }).collect(),
         max_param: nav.max_param(),
         poll,
@@ -529,6 +546,7 @@ async fn node_detail(
     let nav = q.nav(state.settings.default_max);
     let (max_secs, now) = (nav.max.as_secs() as i64, repo::now());
     let poll = poll_status(&state, tr, now).await?;
+    let local_node = repo::local_node(&state.db).await?;
 
     let mut avail = Vec::new();
     for (window, secs) in [(tr.window_24h(), 86_400), (tr.window_7d(), 7 * 86_400)] {
@@ -565,7 +583,7 @@ async fn node_detail(
         page: "detail",
         max_param: nav.max_param(),
         nav,
-        node: node_view(tr, &row, now, max_secs, poll.local),
+        node: node_view(tr, &row, now, max_secs, poll.local, local_node.as_deref()),
         poll,
         present,
         os: [row.os.as_deref(), row.arch.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" / "),
@@ -593,18 +611,21 @@ mod tests {
 
     #[test]
     fn view_preferences_survive_in_the_links() {
-        let q = |max: Option<&str>, refresh: Option<&str>| {
-            MaxQuery { max: max.map(String::from), refresh: refresh.map(String::from) }.nav(Duration::from_secs(7200))
+        let q = |max: Option<&str>, edges: Option<&str>, refresh: Option<&str>| {
+            MaxQuery { max: max.map(String::from), edges: edges.map(String::from), refresh: refresh.map(String::from) }
+                .nav(Duration::from_secs(7200))
         };
-        let plain = q(None, None);
+        let plain = q(None, None, None);
         assert_eq!((plain.qs(), plain.flags()), ("max=2h".to_string(), String::new()));
+        assert_eq!(plain.qs_toggle_edges(), "max=2h&edges=0");
         assert_eq!(plain.qs_toggle_refresh(), "max=2h&refresh=off");
-        let paused = q(Some("30m"), Some("off"));
-        assert_eq!(paused.qs(), "max=30m&refresh=off");
-        assert_eq!(paused.flags(), "&refresh=off");
-        assert_eq!(paused.qs_toggle_refresh(), "max=30m");
+        let both = q(Some("30m"), Some("0"), Some("off"));
+        assert_eq!(both.qs(), "max=30m&edges=0&refresh=off");
+        assert_eq!(both.flags(), "&edges=0&refresh=off");
+        assert_eq!(both.qs_toggle_edges(), "max=30m&refresh=off");
+        assert_eq!(both.qs_toggle_refresh(), "max=30m&edges=0");
         // Anything else keeps the defaults.
-        let odd = q(Some("nonsense"), Some("on"));
+        let odd = q(Some("nonsense"), Some("1"), Some("on"));
         assert_eq!(odd.qs(), "max=2h");
     }
 

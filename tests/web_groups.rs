@@ -274,6 +274,20 @@ async fn the_graph_scrolls_inside_a_focusable_region_and_the_forms_wrap() {
 }
 
 #[tokio::test]
+async fn light_theme_contrast_tokens_and_resting_edge_opacity() {
+    let (app, _db) = setup().await;
+    let (_, _, css) = get_with_headers(&app, "/static/app.css", HOST).await;
+    assert!(css.contains("--stale: #8f5600;") && css.contains("--unknown: #636b7a;"), "light theme text tokens");
+    assert!(css.contains("--control-border: #7c8596;") && css.contains("--control-border: #737d8f;"), "both themes");
+    assert!(css.contains("border: 1px solid var(--control-border)"));
+    // A single rule sets the resting opacity of the edges: no more specific rule overrides it.
+    assert!(css.contains("svg.graph path.edge:not(.edge-hl) { opacity: .8;"));
+    assert!(css.contains("svg.graph:has(a.hot:focus-visible) path.edge:not(.edge-hl) { opacity: .35; }"), "dimmed only on hover or focus");
+    assert!(!css.contains("opacity: .5;"), "the old 50 % rule is gone");
+    assert!(!css.contains("e-direct { stroke: var(--accent); stroke-width: 2; opacity"));
+}
+
+#[tokio::test]
 async fn names_are_escaped_in_html_and_svg() {
     let (app, _db) = setup().await;
     post(&app, "/groups", "name=%3Cimg+src%3Dx+onerror%3Dalert(1)%3E&color=blue").await;

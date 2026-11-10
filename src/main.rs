@@ -108,6 +108,10 @@ async fn run() -> Result<()> {
         }
     };
 
+    // Aborting the server task does not stop graph layouts already running in `spawn_blocking`, and the runtime
+    // waits for them when it shuts down. Each layout is bounded by its work budget (about a second in a debug
+    // build) and at most `graph::MAX_CONCURRENT_LAYOUTS` run at once, so shutdown waits at most about that long
+    // beyond the grace period.
     stop_server.send_replace(true);
     let server_done = async {
         match server_result {

@@ -80,6 +80,7 @@ const ES: &[&str] = &[
     "Guardar",
     "Borrar",
     "Estado",
+    "conexiones",
     "Disponibilidad",
     "hace ",
 ];
@@ -89,6 +90,7 @@ const EN: &[&str] = &[
     "No group",
     "No data",
     "Delete",
+    "Hide edges",
     "Last seen",
     "Threshold",
     "Network nodes",
@@ -163,7 +165,16 @@ async fn language_selector_marks_the_current_one_and_keeps_the_threshold() {
 #[tokio::test]
 async fn english_page_has_no_spanish_leftovers_and_vice_versa() {
     let (app, db) = setup(Lang::Es).await;
-    // With local data, to also cover the card.
+    // With local data and edges, to also cover the card and the legend.
+    let l = |id: &str, direct| repo::LocalLink {
+        device_id: id.into(),
+        direct,
+        latency_ms: direct.then_some(21),
+        last_receive: Some(repo::now() - 20),
+    };
+    repo::replace_local_links(&db, Some("a1b2c3d4e5".into()), vec![l("b2c3d4e5f6", true), l("c3d4e5f6a7", false)], repo::now())
+        .await
+        .unwrap();
     repo::replace_local_seen(&db, vec![("b2c3d4e5f6".into(), Some(repo::now() - 20))], repo::now()).await.unwrap();
     repo::record_poll(&db, "local", repo::now(), Ok(())).await.unwrap();
 
@@ -175,7 +186,9 @@ async fn english_page_has_no_spanish_leftovers_and_vice_versa() {
         assert_without(&es.body, EN, &format!("{uri} in Spanish"));
     }
     let en = get(&app, "/graph", &[("accept-language", "en")]).await.body;
-    assert!(en.contains("Within the threshold (≤ 2h)") && en.contains("Seen by this node"));
+    assert!(en.contains("Within the threshold (≤ 2h)") && en.contains("Seen by this node") && en.contains("Route from the local node"));
+    assert!(en.contains("direct · 21 ms") && en.contains("no direct path") && en.contains("this is the local node"));
+    assert!(en.contains("2 edges from the local node."));
     assert!(en.contains("Delete group “Team”?"));
 }
 
@@ -236,9 +249,12 @@ async fn percentage_uses_the_language_format() {
 
 #[tokio::test]
 async fn spanish_wording_uses_plain_terms() {
-    let (app, _) = setup(Lang::Es).await;
+    let (app, db) = setup(Lang::Es).await;
+    repo::replace_local_links(&db, Some("a1b2c3d4e5".into()), vec![], repo::now()).await.unwrap();
     let table = get(&app, "/", &[("accept-language", "es")]).await.body;
     assert!(table.contains(">Autorización</th>") && table.contains(">Visto por última vez (controlador)</th>"));
+    let graph = get(&app, "/graph", &[("accept-language", "es")]).await.body;
+    assert!(graph.contains("Ocultar conexiones"));
     let graph = get(&app, "/graph", &[("accept-language", "en")]).await.body;
     assert!(graph.contains("Graph of nodes by group") && graph.contains(r#"aria-label="Graph of grouped nodes""#));
     let table = get(&app, "/nodes", &[("accept-language", "en")]).await.body;

@@ -180,10 +180,19 @@ strings! {
     no_groups_yet: "Aún no hay grupos. Crea uno y asigna nodos desde la tabla.", "There are no groups yet. Create one and assign nodes from the table.";
     save: "Guardar", "Save";
     delete: "Borrar", "Delete";
+    hide_edges: "Ocultar conexiones", "Hide edges";
+    show_edges: "Mostrar conexiones", "Show edges";
+    edges_hidden: "Conexiones ocultas.", "Edges hidden.";
+    edges_note_local_unavailable: "Conexiones no disponibles: no hay datos recientes del zerotier-one local (su estado está arriba).", "Edges unavailable: there is no recent data from the local zerotier-one (its status is shown above).";
+    edges_note_local_disabled: "Conexiones desactivadas: la consulta al zerotier-one local está desactivada.", "Edges disabled: querying the local zerotier-one is turned off.";
+    edges_note_not_member: "Conexiones no disponibles: el nodo local no es miembro de esta red.", "Edges unavailable: the local node is not a member of this network.";
     legend_label: "Leyenda", "Legend";
     legend_stale: "Pasado el umbral, hasta el triple", "Past the threshold, up to three times";
     legend_old: "Más allá del triple", "Beyond three times";
     legend_unknown: "Sin dato", "No data";
+    legend_direct: "Ruta directa desde el nodo local", "Direct path from the local node";
+    legend_relay: "Sin ruta directa (relay)", "No direct path (relay)";
+    legend_local: "Nodo local", "Local node";
     graph_note_pre: "El color y la forma de cada nodo salen de", "The color and shape of each node come from";
     graph_note_mid: ": la última vez que un controlador de ZeroTier vio al nodo, no que esté conectado ahora. Para asignar nodos a grupos usa el selector de la ",
         ": the last time a ZeroTier controller saw the node, not that it is connected now. To assign nodes to groups use the selector in the ";
@@ -202,9 +211,12 @@ strings! {
     tip_status: "Autorización", "Authorization";
     tip_seen_ctrl: "Visto (controlador)", "Seen (controller)";
     tip_seen_local: "Visto por este nodo", "Seen by this node";
+    tip_route: "Ruta desde el nodo local", "Route from the local node";
     tip_ips: "IPs", "IPs";
     tip_version: "Versión", "Version";
     tip_group: "Grupo", "Group";
+    route_is_local: "este es el nodo local", "this is the local node";
+    route_none: "sin ruta directa", "no direct path";
     // Errors and loose responses
     err_name: "El nombre del grupo debe tener entre 1 y 40 caracteres, sin caracteres de control", "The group name must be 1 to 40 characters, with no control characters";
     err_color: "El color no pertenece a la paleta", "The color is not in the palette";
@@ -526,10 +538,28 @@ impl Tr {
         }
     }
 
+    pub fn edges_drawn(self, n: usize) -> String {
+        match (self.0, n) {
+            (Lang::Es, 1) => "1 conexión desde el nodo local.".to_string(),
+            (Lang::Es, n) => format!("{n} conexiones desde el nodo local."),
+            (Lang::En, 1) => "1 edge from the local node.".to_string(),
+            (Lang::En, n) => format!("{n} edges from the local node."),
+        }
+    }
+
     pub fn legend_within(self, max: &str) -> String {
         match self.0 {
             Lang::Es => format!("Dentro del umbral (≤ {max})"),
             Lang::En => format!("Within the threshold (≤ {max})"),
+        }
+    }
+
+    pub fn route_direct(self, ms: Option<i64>) -> String {
+        match (self.0, ms) {
+            (Lang::Es, Some(ms)) => format!("directa · {ms} ms"),
+            (Lang::Es, None) => "directa".to_string(),
+            (Lang::En, Some(ms)) => format!("direct · {ms} ms"),
+            (Lang::En, None) => "direct".to_string(),
         }
     }
 
@@ -548,6 +578,17 @@ impl Tr {
             Lang::En => format!(
                 "{nodes} nodes in {groups} groups and {ungrouped} without a group. Each node is a marker with its name and when it was last seen; the threshold is {max}."
             ),
+        }
+    }
+
+    pub fn graph_summary_edges(self, n: usize) -> String {
+        match self.0 {
+            Lang::Es => format!(
+                " Se dibujan {n} conexiones desde el nodo local: línea continua para ruta directa y discontinua para sin ruta directa."
+            ),
+            Lang::En => {
+                format!(" {n} edges from the local node are drawn: solid line for a direct path and dashed line for no direct path.")
+            }
         }
     }
 
@@ -616,6 +657,7 @@ mod tests {
         assert_eq!(Tr(Lang::Es).n_nodes(1), "1 nodo");
         assert_eq!(Tr(Lang::Es).n_nodes(3), "3 nodos");
         assert_eq!(Tr(Lang::En).n_nodes(1), "1 node");
+        assert_eq!(Tr(Lang::En).edges_drawn(1), "1 edge from the local node.");
         assert_eq!(Tr(Lang::Es).pct(1, 3), "33,3\u{a0}%", "a non-breaking space before %");
         assert_eq!(Tr(Lang::En).pct(1, 3), "33.3%");
         assert_eq!(Tr(Lang::Es).pct(0, 0), "sin dato");
