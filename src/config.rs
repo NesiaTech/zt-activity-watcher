@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-FileCopyrightText: 2026 Iván Hernández Cazorla (Nesia Tech)
+
+//! Configuration through environment variables. Secrets are read once and live in `Secret`.
+
+use crate::{domain::parse_duration, secret::Secret};
+use anyhow::{Context, Result, anyhow, bail};
+use std::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    path::PathBuf,
+    time::Duration,
+};
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub central_token: Secret,
+    /// Optional: the app only reads the members of `network_id`, which needs no organization. Validated when set.
+    pub org_id: Option<String>,
+    pub network_id: String,
+    pub central_interval: Duration,
+    pub default_max: Duration,
+    pub bind: SocketAddr,
+    pub db_path: PathBuf,
+}
+
+/// Default listen address.
+pub const DEFAULT_BIND: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080));
+
+/// File name of the database inside the data directory.
+pub const DB_FILE: &str = "zt-activity-watcher.sqlite";
+
+/// Default data directory (`tech.nesia.zt-activity-watcher` on macOS).
+pub fn default_data_dir() -> PathBuf {
+    directories::ProjectDirs::from("tech", "nesia", "zt-activity-watcher")
+        .map(|d| d.data_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        Self::from_lookup(|k| std::env::var(k).ok(), default_data_dir())
+    }
+
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>, data_dir: PathBuf) -> Result<Self> {
+        let get = |k: &str| lookup(k).filter(|v| !v.trim().is_empty());
+        let required = |k: &str| get(k).ok_or_else(|| anyhow!("missing environment variable {k}"));
+        let dur = |k: &str, default: &str| -> Result<Duration> {
+            let v = get(k).unwrap_or_else(|| default.to_string());
+            parse_duration(&v).with_context(|| format!("invalid value in {k} (examples: 30s, 5m, 2h, 7d)"))
+        };
+
+        let central_token = Secret::new(required("ZTAW_CENTRAL_TOKEN")?.trim().to_string());
+        let org_id = get("ZTAW_ORG_ID");
+        let network_id = required("ZTAW_NETWORK_ID")?;
+        for (k, v) in [("ZTAW_ORG_ID", org_id.as_deref()), ("ZTAW_NETWORK_ID", Some(network_id.as_str()))] {
+            if v.is_some_and(|v| !v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+                bail!("{k} contains invalid characters");
+            }
+        }
+
+        let bind: SocketAddr = match get("ZTAW_BIND") {
+            Some(v) => v.parse().with_context(|| "ZTAW_BIND must look like IP:port, for example 127.0.0.1:8080")?,
+            None => DEFAULT_BIND,
+        };
+
+        let data_dir = get("ZTAW_DATA_DIR").map(PathBuf::from).unwrap_or(data_dir);
+
+        Ok(Config {
+            central_token,
+            org_id,
+            network_id,
+            central_interval: dur("ZTAW_POLL_CENTRAL_INTERVAL", "60s")?,
+            default_max: dur("ZTAW_SEEN_THRESHOLD", "2h")?,
+            bind,
+            db_path: data_dir.join(DB_FILE),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn lookup(extra: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let mut m: HashMap<String, String> =
+            [("ZTAW_CENTRAL_TOKEN", "test-token"), ("ZTAW_ORG_ID", "test-org"), ("ZTAW_NETWORK_ID", "0123456789abcdef")]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+        for (k, v) in extra {
+            m.insert(k.to_string(), v.to_string());
+        }
+        move |k| m.get(k).cloned()
+    }
+
+    #[test]
+    fn default_values() {
+        let c = Config::from_lookup(lookup(&[]), PathBuf::from("/tmp/d")).unwrap();
+        assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
+        assert_eq!(c.default_max, Duration::from_secs(7200));
+        assert_eq!(c.db_path, PathBuf::from("/tmp/d/zt-activity-watcher.sqlite"));
+    }
+
+    #[test]
+    fn data_dir_can_be_overridden() {
+        let c = Config::from_lookup(lookup(&[("ZTAW_DATA_DIR", "/elsewhere")]), PathBuf::from("/tmp/d")).unwrap();
+        assert_eq!(c.db_path, PathBuf::from("/elsewhere").join(DB_FILE));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_default_directory_is_tech_nesia() {
+        assert!(default_data_dir().ends_with("Library/Application Support/tech.nesia.zt-activity-watcher"), "{:?}", default_data_dir());
+    }
+
+    #[test]
+    fn the_org_id_is_optional_but_checked_when_set() {
+        let c = |org: &str| Config::from_lookup(lookup(&[("ZTAW_ORG_ID", org)]), PathBuf::new());
+        assert_eq!(c("").unwrap().org_id, None, "empty counts as unset");
+        assert_eq!(Config::from_lookup(lookup(&[]), PathBuf::new()).unwrap().org_id.as_deref(), Some("test-org"));
+        let err = c("bad org/id").unwrap_err().to_string();
+        assert!(err.contains("ZTAW_ORG_ID") && !err.contains("bad org"), "{err}");
+        let without: HashMap<&str, &str> = [("ZTAW_CENTRAL_TOKEN", "test-token"), ("ZTAW_NETWORK_ID", "0123456789abcdef")].into();
+        let c = Config::from_lookup(|k| without.get(k).map(|v| v.to_string()), PathBuf::new()).unwrap();
+        assert_eq!(c.org_id, None);
+    }
+
+    #[test]
+    fn missing_token_errors_without_values() {
+        let err = Config::from_lookup(|_| None, PathBuf::new()).unwrap_err().to_string();
+        assert!(err.contains("ZTAW_CENTRAL_TOKEN"));
+    }
+
+    #[test]
+    fn config_debug_does_not_leak_the_token() {
+        let c = Config::from_lookup(lookup(&[]), PathBuf::new()).unwrap();
+        assert!(!format!("{c:?}").contains("test-token"));
+    }
+
+    #[test]
+    fn validates_inputs() {
+        assert!(Config::from_lookup(lookup(&[("ZTAW_BIND", "not-an-address")]), PathBuf::new()).is_err());
+        assert!(Config::from_lookup(lookup(&[("ZTAW_SEEN_THRESHOLD", "xx")]), PathBuf::new()).is_err());
+        assert!(Config::from_lookup(lookup(&[("ZTAW_NETWORK_ID", "a/b")]), PathBuf::new()).is_err());
+    }
+}

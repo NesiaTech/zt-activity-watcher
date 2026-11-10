@@ -14,3 +14,5 @@ categories = ["network-programming", "web-programming::http-server", "visualizat
 publish = false
 
 [dependencies]
+anyhow = "1.0.104"
+directories = "6.0.0"
