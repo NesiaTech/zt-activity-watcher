@@ -20,6 +20,8 @@ Two of those crates also build C code bundled in their sources:
 - SQLite, through `libsqlite3-sys` with its `bundled` feature. SQLite is in the public domain.
 - AWS-LC, the cryptography library behind rustls, through `aws-lc-sys` (ISC, Apache-2.0, MIT and BSD-3-Clause, as declared by the crate).
 
+`cargo deny check licenses` enforces the list of accepted licenses (see [`deny.toml`](deny.toml)) in CI.
+
 ## Redistributing binaries
 
 If you distribute a binary, include the license notices of these dependencies with it. A tool such as [`cargo-about`](https://github.com/EmbarkStudios/cargo-about) can generate the complete list, with the full texts, from `Cargo.lock`.
